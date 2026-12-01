@@ -17,7 +17,7 @@ use Laravel\Mcp\Server\Tools\Annotations\IsReadOnly;
 
 #[Name('recommend_plan')]
 #[Title('帮我选套餐')]
-#[Description('帮客户选套餐、选流量档、算按量该充多少：按客户自己最近 90 天的真实用量（分线路，已换算倍率：×3 中转 1 GB 扣 3 GB，×10 三网扣 10 倍）估出每月用量，把每个包月档（含要不要加三网等增值线路、流量够不够、超出要加购多少）和按量（每月约多少钱、充多少够用几个月、赠送）都算成「每月多少钱」，给出推荐、备选和理由。客户问「买哪个」「流量选多大」「按量充多少」「换套餐划不划算」时先调它。客户没有历史用量或想按自己的估计算时，传 monthly_gb。')]
+#[Description('帮客户选套餐、选流量档、算按量该充多少：按客户自己最近 90 天的真实用量（分线路，已换算倍率：×1.5 中转 1 GB 扣 1.5 GB，×10 三网扣 10 倍）估出每月用量，把每个包月档（含要不要加三网等增值线路、流量够不够、超出要加购多少）和按量（每月约多少钱、充多少够用几个月、赠送）都算成「每月多少钱」，给出推荐、备选和理由。客户问「买哪个」「流量选多大」「按量充多少」「换套餐划不划算」时先调它。客户没有历史用量或想按自己的估计算时，传 monthly_gb。')]
 #[IsReadOnly]
 #[IsIdempotent]
 class RecommendPlanTool extends McpTool
@@ -28,7 +28,7 @@ class RecommendPlanTool extends McpTool
             'monthly_gb' => $schema->number()->min(0)->max(100000)
                 ->description('客户估计每月实际用多少 GB（不含倍率）。不传就按客户最近的真实用量；新客户先问清用途和每天大概用多久，参考 usage_guide 估一个数再传。'),
             'line' => $schema->string()->enum(array_keys(McpPlanAdvisor::LINES))
-                ->description('客户主要走哪条线路：direct 直连 ×1（电信为主）、relay 中转 ×3（联通 / 移动）、dedicated 透传专线 ×6（游戏 / 会议）、triple 三网优化 ×10。不传按客户历史的线路占比；没有历史时按直连。'),
+                ->description('客户主要走哪条线路：direct 直连 ×1（电信为主）、relay 中转 ×1.5（联通 / 移动）、dedicated 透传专线 ×8（游戏 / 会议）、triple 三网优化 ×10。不传按客户历史的线路占比；没有历史时按直连。'),
             'segment' => $schema->string()->enum(PlanCatalog::SEGMENTS)
                 ->description('在哪一类套餐里选：basic 普通上网（含按量）、static 静态 IP 家宽、dynamic 动态 IP 家宽、global 日本 / 星链 / 全球、custom 定制拼车。不传就是客户当前套餐那一类，没有套餐时是普通上网。'),
         ];

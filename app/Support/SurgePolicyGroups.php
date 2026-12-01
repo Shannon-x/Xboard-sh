@@ -16,8 +16,8 @@ namespace App\Support;
  *     而且组里一个成员都筛不到时 Surge 会让整份托管配置报错；所以这里在服务端把成员算好写死，空组整组不发，
  *     并把它从所有引用方里摘掉；
  *   - smart（iOS 5.11.0+ / Mac 5.7.0+）只给能收 VLESS 的 Surge 6（内核 6.12.0+）用，旧版仍用 url-test；
- *   - 自动类的组不放 cf 加速和 5x/6x/7x/10x 高倍率节点，免得自动选到贵的线路上（现网口径）；
- *   - 线路组（3x 中转 / 6x 专线 / 10x 三网优化 / cf 加速）是工单 #5724 要的，Clash 模板里没有。
+ *   - 自动类的组不放 cf 加速和 5x 及以上（含 8x/10x）高倍率节点（1.5x 不算），免得自动选到贵的线路上（现网口径）；
+ *   - 线路组（1.5x 中转 / 8x 专线 / 10x 三网优化 / cf 加速；2026-12 前是 3x / 6x）是工单 #5724 要的，Clash 模板里没有。
  */
 class SurgePolicyGroups
 {
@@ -35,17 +35,17 @@ class SurgePolicyGroups
     /** 公告/提示类「节点」和不能直连的落地节点：任何组都不放 */
     private const INFO = '/(官网|发布页|防失联|测试|勿连|不可直连|用中转|自行切换|剩余流量|套餐到期|距离下次重置|过滤掉)/iu';
     /** 高倍率：自动组不放 */
-    private const HEAVY = '/(5x|6x|7x|10x)/iu';
+    private const HEAVY = '/(?<![0-9.])(?:[5-9]|10)x/iu';
     private const CF = '/cf加速/iu';
     /**
      * 自动组排除的个别节点（照抄 Clash 模板的排除项）：
      * seednet 3x/6x 路由特殊、vpngate 出口的日本 NTT/sony/softbank 不稳、尼日利亚和 AT&T 无限流量 vless 是特殊落地。
      */
-    private const AUTO_SKIP = '/(^中转[|]尼日利亚家宽🇳🇬$|^美国AT&T家宽无限流量🇺🇸vless$|^【[36]x】(中转|透传专线)[|]台湾seednet|日本(NTT|sony|softbank)家宽$)/iu';
+    private const AUTO_SKIP = '/(^中转[|]尼日利亚家宽🇳🇬$|^美国AT&T家宽无限流量🇺🇸vless$|^【[0-9.]+x】(中转|透传专线)[|]台湾seednet|日本(NTT|sony|softbank)家宽(🇯🇵)?$)/iu';
     /** 日本组整组不放的节点（Clash 模板同口径） */
-    private const JP_SKIP = '/(^【[36]x】(中转|透传专线)[|]日本(NTT|sony|softbank)家宽$|^cf加速[|]日本(动态|KDDI|softbank)家宽🇯🇵$)/iu';
+    private const JP_SKIP = '/(^【[0-9.]+x】(中转|透传专线)[|]日本(NTT|sony|softbank)家宽(🇯🇵)?$|^(【1x】)?cf加速[|]日本(动态|KDDI|softbank)家宽🇯🇵$)/iu';
     /** 能解锁流媒体的线路（Clash 模板「🎬 解锁节点」同口径） */
-    private const UNLOCK_MATCH = '/(新加坡0[12]|日本樱花(?!10gbps)|独享webarena$|[|]台湾(🇹🇼)?$|美国一|美国二|美国洛杉矶|KDDI|biglobe|日本星链)/iu';
+    private const UNLOCK_MATCH = '/(新加坡0[12]|日本樱花(?!10gbps)|独享webarena(🇯🇵)?([|]独享)?$|[|]台湾(🇹🇼)?$|美国一|美国二|美国洛杉矶|KDDI|biglobe|日本星链)/iu';
 
     private const TEST_URL = 'http://www.gstatic.com/generate_204';
     private const AI_TEST_URL = 'https://chatgpt.com/cdn-cgi/trace';
@@ -66,12 +66,12 @@ class SurgePolicyGroups
 
     /**
      * 线路倍率：[select 组名, 自动组名, 匹配]
-     * 节点名里的倍率写法有「【3x】」「[3x]」「【3x】日本…hy2」几种，按 3x/6x/10x 字样认。
+     * 节点名统一成「【1.5x】中转|…」这种写法（2026-12-02 规范化），旧名「【3x】」「[3x]」「【6x】」照样认。
      */
     private const LINES = [
-        ['🚇 3x 中转节点', '🚇 3x 自动', '/(?<!\d)3x/iu'],
-        ['🛣️ 6x 专线节点', '🛣️ 6x 自动', '/(?<!\d)6x/iu'],
-        ['🌐 10x 三网优化', '🌐 10x 自动', '/(?<!\d)10x/iu'],
+        ['🚇 1.5x 中转节点', '🚇 1.5x 自动', '/(?<![\d.])(?:1\.5|3)x/iu'],
+        ['🛣️ 8x 专线节点', '🛣️ 8x 自动', '/(?<![\d.])[68]x/iu'],
+        ['🌐 10x 三网优化', '🌐 10x 自动', '/(?<![\d.])10x/iu'],
         ['☁️ cf加速节点', '☁️ cf加速自动', '/cf加速/iu'],
     ];
 

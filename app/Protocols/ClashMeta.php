@@ -2,6 +2,7 @@
 
 namespace App\Protocols;
 
+use App\Support\SubscriptionDomainRule;
 use App\Models\Server;
 use App\Support\CertPinHelper;
 use App\Utils\Helper;
@@ -359,11 +360,8 @@ class ClashMeta extends AbstractProtocol
      */
     public function buildRules($config)
     {
-        // Force the current subscription domain to be a direct rule
-        $subsDomain = request()->header('Host');
-        if ($subsDomain) {
-            array_unshift($config['rules'], "DOMAIN,{$subsDomain},DIRECT");
-        }
+        // 订阅域名走主选择组：国内直连订阅域名会被墙，客户端经代理更新时也要走代理 [subproxy-20261202]
+        $config = SubscriptionDomainRule::prepend($config, request()->header('Host'), (string) admin_setting('app_name', 'XBoard'));
         // // Force the nodes ip to be a direct rule
         // collect($this->servers)->pluck('host')->map(function ($host) {
         //     $host = trim($host);

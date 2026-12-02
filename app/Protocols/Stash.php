@@ -2,6 +2,7 @@
 
 namespace App\Protocols;
 
+use App\Support\SubscriptionDomainRule;
 use Symfony\Component\Yaml\Yaml;
 use App\Support\CertPinHelper;
 use App\Utils\Helper;
@@ -220,11 +221,8 @@ class Stash extends AbstractProtocol
             }
         } while ($changed);
         $config['proxy-groups'] = array_values($config['proxy-groups']);
-        // Force the current subscription domain to be a direct rule
-        $subsDomain = request()->header('Host');
-        if ($subsDomain) {
-            array_unshift($config['rules'], "DOMAIN,{$subsDomain},DIRECT");
-        }
+        // 订阅域名走主选择组：国内直连订阅域名会被墙，客户端经代理更新时也要走代理 [subproxy-20261202]
+        $config = SubscriptionDomainRule::prepend($config, request()->header('Host'), (string) admin_setting('app_name', 'XBoard'));
 
         $yaml = Yaml::dump($config, 2, 4, Yaml::DUMP_EMPTY_ARRAY_AS_SEQUENCE);
         $yaml = str_replace('$app_name', admin_setting('app_name', 'XBoard'), $yaml);

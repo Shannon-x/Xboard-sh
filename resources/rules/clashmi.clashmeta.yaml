@@ -8,6 +8,7 @@
 #   · 谷歌走代理、苹果和微软默认直连，和完整模板一致；没有广告拦截，测速地址不会被拦。
 # 分组成员的写法（正则、'/(?!)/' 占位）和完整模板相同，由 ClashMeta::handle() 填节点。
 # 2026-11-16 同步 Clash Meta 模板：智能优选、cf 不进自动组、官网登录分流、AI 小规则集 [cmi-sync-20261116]
+# 2026-12-02 测 IP 网站规则集 tools，跟主选择组同出口 [ipcheck-20261202]
 mixed-port: 7890
 allow-lan: false
 mode: rule
@@ -256,6 +257,15 @@ rule-providers:
     url: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/google-deepmind.mrs"
     path: ./ruleset/meta/google-deepmind.mrs
     interval: 86400
+  # 测 IP 网站清单（MetaCubeX category-ip-geo-detect，约 1700 个域名），名字取普通的 tools，mrs 格式占内存少 [ipcheck-20261202]
+  tools:
+    type: http
+    proxy: DIRECT
+    behavior: domain
+    format: mrs
+    url: "https://testingcf.jsdelivr.net/gh/MetaCubeX/meta-rules-dat@meta/geo/geosite/category-ip-geo-detect.mrs"
+    path: ./ruleset/meta/tools.mrs
+    interval: 86400
 
 rules:
   # 本机和局域网
@@ -432,4 +442,6 @@ rules:
   # 国内直连
   - DOMAIN-SUFFIX,cn,DIRECT
   - GEOIP,CN,DIRECT
+  # 测 IP 网站跟「$app_name」主选择组同出口，不受漏网之鱼单独改选影响；放在国内直连之后，国内查询站仍直连 [ipcheck-20261202]
+  - RULE-SET,tools,$app_name
   - MATCH,🐟 漏网之鱼

@@ -19,6 +19,7 @@
 | `ticket_attachment_s3_path_style` | `1` | 路径式 `{endpoint}/{bucket}/{key}`；关闭则为 `{bucket}.{host}` 虚拟主机式 |
 | `ticket_attachment_s3_prefix` | `ticket-attachments` | 对象 key 前缀 |
 | `ticket_attachment_s3_public_url` | 空 | 桶公开读 / 挂了 CDN 时填，下载直接 302 到 `{public_url}/{key}`；留空则 302 到 10 分钟有效的预签名 URL，桶无需公开 |
+| `ticket_attachment_s3_proxy_download` | `0` | 开启后 S3 附件不再 302，由面板后端从桶里取出再流式输出（忽略 `public_url`）。用户在国内、桶在境外时建议开：浏览器直连境外对象存储往往只有几十 KB/s，而且主题 CSP `img-src` 没放行桶域名，跳过去的图会被浏览器直接拦成破图。代价是附件流量经过面板服务器 |
 
 后台的「测试存储连接」按钮会用表单里的当前值（无需先保存）写入 → 读回 → 删除一个探针对象。
 
@@ -34,7 +35,7 @@
 
 免登录：
 
-- `GET /api/v1/guest/ticket/attachment/{id}/{access_key}` —— `<img>` 带不上 Bearer，用 URL 里 128 位随机 key 作能力凭据。只有已随消息发出的附件可下载。本地驱动流式输出，S3 驱动 302 到预签名 / 公开地址。图片（jpeg/png/gif/webp）内联，其它类型一律 `attachment` + `nosniff`。
+- `GET /api/v1/guest/ticket/attachment/{id}/{access_key}` —— `<img>` 带不上 Bearer，用 URL 里 128 位随机 key 作能力凭据。只有已随消息发出的附件可下载。本地驱动流式输出，S3 驱动 302 到预签名 / 公开地址（开了 `ticket_attachment_s3_proxy_download` 则同样由后端流式输出）。图片（jpeg/png/gif/webp）内联，其它类型一律 `attachment` + `nosniff`。
 
 后台（`admin` 中间件）：
 

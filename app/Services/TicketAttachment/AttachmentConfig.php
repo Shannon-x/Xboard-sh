@@ -49,6 +49,7 @@ final class AttachmentConfig
         'ticket_attachment_s3_path_style' => 1,
         'ticket_attachment_s3_prefix' => 'ticket-attachments',
         'ticket_attachment_s3_public_url' => '',
+        'ticket_attachment_s3_proxy_download' => 0,
     ];
 
     /**
@@ -64,6 +65,12 @@ final class AttachmentConfig
         public readonly int $dailyQuotaMb,
         public readonly int $retentionDays,
         public readonly array $s3,
+        /**
+         * S3 附件下载由后端中转（流式输出），不再 302 到预签名 / 公开直链。
+         * 用户前端在国内、桶在境外时，浏览器直连对象存储往往极慢甚至被拦（还要另外放行 CSP img-src），
+         * 开启后图片和页面走同一个域名，代价是附件流量经过面板服务器。
+         */
+        public readonly bool $proxyDownload = false,
     ) {
     }
 
@@ -100,6 +107,7 @@ final class AttachmentConfig
                 'prefix' => trim((string) $get('ticket_attachment_s3_prefix'), " /\t\n\r"),
                 'public_url' => rtrim(trim((string) $get('ticket_attachment_s3_public_url')), '/'),
             ],
+            proxyDownload: (bool) $get('ticket_attachment_s3_proxy_download'),
         );
     }
 
@@ -169,6 +177,7 @@ final class AttachmentConfig
             'ticket_attachment_s3_path_style' => $this->s3['path_style'],
             'ticket_attachment_s3_prefix' => $this->s3['prefix'],
             'ticket_attachment_s3_public_url' => $this->s3['public_url'],
+            'ticket_attachment_s3_proxy_download' => $this->proxyDownload,
             // 只读：让后台表单知道上限在哪，不用把常量抄一份到前端
             'ticket_attachment_hard_max_size_mb' => self::HARD_MAX_SIZE_MB,
             'ticket_attachment_hard_max_count' => self::HARD_MAX_COUNT,

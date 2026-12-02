@@ -67,21 +67,33 @@ class SubscribeDomainRuleTest extends TestCase
 
     public function test_migration_updates_surge_and_surfboard_templates_and_down_reverts(): void
     {
-        $before = DB::table('v2_subscribe_templates')->whereIn('name', ['surge', 'surfboard'])->pluck('content', 'name')->all();
+        // 测试库里种的是本次已改好的默认模板，先改回线上那种直连写法，模拟上线前的库
+        $legacy = [];
+        foreach (['surge', 'surfboard'] as $name) {
+            $content = DB::table('v2_subscribe_templates')->where('name', $name)->value('content');
+            if (!is_string($content) || $content === '') {
+                continue;
+            }
+            $legacy[$name] = SubscribeDomainRule::revertTemplate($content);
+            $this->assertStringContainsString('DOMAIN,$subs_domain,DIRECT', $legacy[$name]);
+            DB::table('v2_subscribe_templates')->where('name', $name)->update(['content' => $legacy[$name]]);
+        }
+        $this->assertNotEmpty($legacy);
         $migration = require base_path(self::MIGRATION);
 
         $migration->up();
-        foreach (['surge', 'surfboard'] as $name) {
-            $content = DB::table('v2_subscribe_templates')->where('name', $name)->value('content');
-            if (!is_string($content) || !str_contains($before[$name] ?? '', 'DOMAIN,$subs_domain,DIRECT')) {
-                continue;
-            }
-            $this->assertStringContainsString('DOMAIN,$subs_domain,Proxy', $content);
-            $this->assertStringNotContainsString('DOMAIN,$subs_domain,DIRECT', $content);
+        foreach ($legacy as $name => $content) {
+            $patched = DB::table('v2_subscribe_templates')->where('name', $name)->value('content');
+            $this->assertStringContainsString('DOMAIN,$subs_domain,Proxy', $patched);
+            $this->assertStringNotContainsString('DOMAIN,$subs_domain,DIRECT', $patched);
+            $this->assertSame(substr_count($content, "\n"), substr_count($patched, "\n"));
         }
 
+        $migration->up();
         $migration->down();
-        $this->assertSame($before, DB::table('v2_subscribe_templates')->whereIn('name', ['surge', 'surfboard'])->pluck('content', 'name')->all());
+        foreach ($legacy as $name => $content) {
+            $this->assertSame($content, DB::table('v2_subscribe_templates')->where('name', $name)->value('content'));
+        }
     }
 
     public function test_clashmeta_and_stash_subscriptions_route_subscribe_domain_via_main_group(): void

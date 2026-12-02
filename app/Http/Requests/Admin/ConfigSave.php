@@ -88,6 +88,7 @@ class ConfigSave extends FormRequest
         'ticket_attachment_s3_path_style' => 'boolean',
         'ticket_attachment_s3_prefix' => 'nullable|string|max:128|regex:/^[\w\-\/.]*$/',
         'ticket_attachment_s3_public_url' => 'nullable|url|max:255',
+        'ticket_attachment_s3_proxy_download' => 'boolean',
         // subscribe
         'plan_change_enable' => '',
         'reset_traffic_method' => 'in:0,1,2,3,4',

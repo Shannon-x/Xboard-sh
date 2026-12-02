@@ -366,6 +366,7 @@ class TicketAttachmentService
 
     /**
      * 下载响应：能给临时直链的（S3 预签名 / 公共 URL）就 302，否则由后端流式输出。
+     * 开了 ticket_attachment_s3_proxy_download 时 S3 也不跳转，一律由后端中转。
      * 非图片一律 attachment + nosniff，避免 HTML/SVG 之类被当页面渲染。
      */
     public function downloadResponse(TicketAttachment $attachment): SymfonyResponse
@@ -375,7 +376,9 @@ class TicketAttachmentService
         // 库里的 mime 是探测结果（历史数据里可能有 text/html），下载时不再原样回给浏览器
         $mime = $inline ? $attachment->mime : 'application/octet-stream';
 
-        $url = $storage->temporaryUrl($attachment->path, self::DOWNLOAD_URL_TTL, $attachment->original_name, $inline, $mime);
+        $url = $this->config->proxyDownload
+            ? null
+            : $storage->temporaryUrl($attachment->path, self::DOWNLOAD_URL_TTL, $attachment->original_name, $inline, $mime);
         if ($url !== null) {
             return new RedirectResponse($url, 302, ['Cache-Control' => 'private, no-store']);
         }

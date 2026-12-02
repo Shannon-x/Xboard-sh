@@ -72,8 +72,8 @@ final class SubscribeDomainRule
         }
 
         return preg_replace(
-            '/^(\s*)' . preg_quote(self::LEGACY_TEMPLATE_RULE, '/') . '\s*$/m',
-            '${1}' . self::TEMPLATE_RULE,
+            '/^([ \t]*)' . preg_quote(self::LEGACY_TEMPLATE_RULE, '/') . '([ \t]*\r?)$/m',
+            '${1}' . self::TEMPLATE_RULE . '${2}',
             $content
         ) ?? $content;
     }
@@ -81,8 +81,8 @@ final class SubscribeDomainRule
     public static function revertTemplate(string $content): string
     {
         return preg_replace(
-            '/^(\s*)' . preg_quote(self::TEMPLATE_RULE, '/') . '\s*$/m',
-            '${1}' . self::LEGACY_TEMPLATE_RULE,
+            '/^([ \t]*)' . preg_quote(self::TEMPLATE_RULE, '/') . '([ \t]*\r?)$/m',
+            '${1}' . self::LEGACY_TEMPLATE_RULE . '${2}',
             $content
         ) ?? $content;
     }

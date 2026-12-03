@@ -136,8 +136,8 @@ YAML;
         $rules = array_values(array_filter($config['rules'], fn($r) => !str_starts_with($r, 'DOMAIN,')));
         $this->assertSame(['RULE-SET,direct,DIRECT', 'RULE-SET,tools,苏菲家宽', 'GEOIP,CN,DIRECT,no-resolve', 'MATCH,🐟 漏网之鱼'], $rules);
 
-        // 不新增分组，注释不下发
-        $this->assertSame(['苏菲家宽', '自动选择', '🐟 漏网之鱼'], array_column($config['proxy-groups'], 'name'));
+        // 不新增分组（订阅更新兜底组是订阅域名规则加的隐藏组，不算），注释不下发
+        $this->assertSame(['苏菲家宽', '自动选择', '🐟 漏网之鱼', '订阅更新'], array_column($config['proxy-groups'], 'name'));
         $this->assertStringNotContainsString(IpCheckRuleTemplatePatch::MARKER, $yaml);
         $this->assertStringNotContainsString('测 IP', $yaml);
     }

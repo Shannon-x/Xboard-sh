@@ -34,9 +34,40 @@ class SubscribeDomainRuleTest extends TestCase
     {
         $config = ['proxy-groups' => [['name' => '$app_name', 'type' => 'select', 'proxies' => ['DIRECT']]], 'rules' => ['MATCH,$app_name']];
 
+        $out = SubscribeDomainRule::prepend($config, 'Sub.Example.com:443');
+
+        $this->assertSame(['DOMAIN,sub.example.com,订阅更新', 'MATCH,$app_name'], $out['rules']);
+        $fallback = end($out['proxy-groups']);
+        $this->assertSame('订阅更新', $fallback['name']);
+        $this->assertSame('fallback', $fallback['type']);
+        $this->assertTrue($fallback['hidden']);
+        $this->assertSame('https://sub.example.com/', $fallback['url']);
+        $this->assertArrayNotHasKey('expected-status', $fallback);
+        $this->assertSame(['$app_name', 'DIRECT'], $fallback['proxies']);
+    }
+
+    public function test_fallback_group_includes_auto_group_when_present(): void
+    {
+        $config = ['proxy-groups' => [
+            ['name' => '$app_name', 'type' => 'select', 'proxies' => ['自动选择', 'DIRECT']],
+            ['name' => '自动选择', 'type' => 'url-test', 'proxies' => ['a']],
+        ], 'rules' => []];
+
         $out = SubscribeDomainRule::prepend($config, 'sub.example.com');
 
-        $this->assertSame(['DOMAIN,sub.example.com,$app_name', 'MATCH,$app_name'], $out['rules']);
+        $this->assertSame(['$app_name', '自动选择', 'DIRECT'], end($out['proxy-groups'])['proxies']);
+        $this->assertCount(3, $out['proxy-groups']);
+        // 再插一次不会重复加组
+        $this->assertCount(3, SubscribeDomainRule::prepend($out, 'sub.example.com')['proxy-groups']);
+    }
+
+    public function test_domain_strips_port_and_rejects_bad_hosts(): void
+    {
+        $this->assertSame('sub.example.com', SubscribeDomainRule::domain(' Sub.Example.com:8443 '));
+        $this->assertSame('127.0.0.1', SubscribeDomainRule::domain('127.0.0.1:7001'));
+        $this->assertNull(SubscribeDomainRule::domain('evil.com,DIRECT'));
+        $this->assertNull(SubscribeDomainRule::domain("a.com\nb"));
+        $this->assertNull(SubscribeDomainRule::domain('bad host'));
     }
 
     public function test_prepend_falls_back_to_direct_without_main_group(): void
@@ -111,11 +142,19 @@ class SubscribeDomainRuleTest extends TestCase
         $user = ['uuid' => 'u', 'u' => 0, 'd' => 0, 'transfer_enable' => 1, 'expired_at' => null];
 
         $meta = Yaml::parse((new ClashMeta($user, $servers, 'mihomo', '1.19.32', 'clash-verge/v2.4.2'))->handle()->getContent());
-        $this->assertSame('DOMAIN,sub.example.com,苏菲家宽', $meta['rules'][0]);
-        $this->assertContains('苏菲家宽', array_column($meta['proxy-groups'], 'name'));
+        $this->assertSame('DOMAIN,sub.example.com,订阅更新', $meta['rules'][0]);
+        $groups = array_column($meta['proxy-groups'], null, 'name');
+        $this->assertArrayHasKey('苏菲家宽', $groups);
+        $this->assertSame('苏菲家宽', $groups['订阅更新']['proxies'][0]);
+        $this->assertSame('DIRECT', end($groups['订阅更新']['proxies']));
+        $this->assertNotContains('DOMAIN,sub.example.com,DIRECT', $meta['rules']);
 
         $stash = Yaml::parse((new Stash($user, $servers, 'stash', '3.6.1', 'Stash/3.6.1 Clash/1.13.0'))->handle()->getContent());
-        $this->assertSame('DOMAIN,sub.example.com,苏菲家宽', $stash['rules'][0]);
-        $this->assertContains('苏菲家宽', array_column($stash['proxy-groups'], 'name'));
+        $this->assertSame('DOMAIN,sub.example.com,订阅更新', $stash['rules'][0]);
+        $groups = array_column($stash['proxy-groups'], null, 'name');
+        $this->assertArrayHasKey('苏菲家宽', $groups);
+        $this->assertSame('苏菲家宽', $groups['订阅更新']['proxies'][0]);
+        $this->assertSame('DIRECT', end($groups['订阅更新']['proxies']));
+        $this->assertNotContains('DOMAIN,sub.example.com,DIRECT', $stash['rules']);
     }
 }

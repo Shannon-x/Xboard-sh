@@ -93,6 +93,9 @@ class Kernel extends ConsoleKernel
         $schedule->command('device:reconcile-online-counts')->everyMinute()->onOneServer()->withoutOverlapping(5)->runInBackground();
         // send
         $schedule->command('send:remindMail', ['--force'])->dailyAt('11:30')->onOneServer()->runInBackground();
+        // 流量提醒：只看最近上报过流量的用户（TrafficFetchJob 放进 traffic:remind_pending），快到线十来分钟内就能收到；
+        // 每天 11:00 后第一次顺带把最近一天有过流量的人整体判一遍兜底
+        $schedule->command('traffic:remind')->everyFiveMinutes()->onOneServer()->withoutOverlapping(10)->runInBackground();
         // 邮箱验证的到期前提醒（宽限期只剩 N 天的用户）
         $schedule->command('email-verify:remind')->dailyAt('11:35')->onOneServer()->runInBackground();
         // 佣金入账汇总：按 commission_notify_frequency 每天或每周一中午一封（instant 时命令直接返回）

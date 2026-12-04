@@ -12,7 +12,7 @@ use Illuminate\Support\Facades\Log;
  *
  * 类别（与 WHMCS 的「邮件偏好」同构，少几类）：
  *   billing       账单与到期提醒：续费账单（到期前 N 天 / 24 小时）、老的到期提醒、到期当天的「服务已暂停」、自动续费的结果通知
- *   usage         流量与用量：流量用到 80% 的提醒
+ *   usage         流量与用量：快用完 / 仅剩一点 / 已用完 / 单日用量异常（TrafficReminderService）
  *   marketing     营销与活动：到期后的挽回邮件、后台群发里标为「营销」的邮件
  *   announcement  服务公告：后台群发默认的类别（维护、线路调整这类）
  *   support       工单：工单有新回复

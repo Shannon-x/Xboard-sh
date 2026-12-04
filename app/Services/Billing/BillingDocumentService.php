@@ -799,8 +799,8 @@ class BillingDocumentService
                 $cta = [__('billing.traffic.cta_warn'), $this->url('/traffic')];
         }
 
-        // 用量卡片底下那一行：剩余 · 下次重置（没有就写到期日）· 最近日均（能预测时）
-        $line = [__('billing.traffic.remaining') . ' ' . $remainingFmt];
+        // 用量卡片底下那一行：剩余 · 下次重置（没有就写到期日）· 最近日均（能预测时）；用完了不写「剩余 0 MB」
+        $line = $remaining > 0 ? [__('billing.traffic.remaining') . ' ' . $remainingFmt] : [];
         if ($resetDate !== null) {
             $line[] = __('billing.traffic.resets_on') . ' ' . $resetDate;
         } elseif ($expireDate !== null) {

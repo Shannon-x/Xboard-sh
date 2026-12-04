@@ -9,7 +9,8 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * 流量提醒的判定（纯计算，默认设置）：什么时候算「快用完 / 仅剩一点 / 已用完」、什么时候算单日用量异常。
- * 固定在 2026-12-04 15:00，今天已过去 15 小时。
+ * 固定在 2026-12-04 15:00（UTC），今天已过去 15 小时。时间戳写成常数：数据提供器在 Laravel 启动前求值，
+ * 用 strtotime 的话那时和跑测试时的默认时区不同（UTC / app.timezone），历史的日期键会对不上。
  */
 class TrafficReminderPolicyTest extends TestCase
 {
@@ -18,12 +19,12 @@ class TrafficReminderPolicyTest extends TestCase
 
     private static function now(): int
     {
-        return strtotime('2026-12-04 15:00:00');
+        return 1796396400;   // 2026-12-04 15:00:00 UTC
     }
 
     private static function today(): int
     {
-        return strtotime('2026-12-04 00:00:00');
+        return self::now() - 15 * 3600;
     }
 
     /** $prior[0] = 昨天、[1] = 前天……（GB）；$today = 今天（GB） */

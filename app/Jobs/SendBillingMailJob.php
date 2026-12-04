@@ -70,7 +70,11 @@ class SendBillingMailJob implements ShouldQueue
      * @param int|null $expiry 邮件对应的到期时间戳：派发到执行之间用户续了费（expired_at 变了）就作废这封邮件
      * @param bool $force 后台重发：忽略「已发过」标记（receipt_sent_at / 自动续费将覆盖）
      */
-    public function __construct(public string $kind, public int $id, public ?string $stage = null, public ?int $expiry = null, public bool $force = false)
+    /**
+     * @param array $context 流量提醒：判定那一刻的剩余、日均、截止日、异常用量等（见 TrafficReminderService），
+     *                       发信时据此核对「派发之后有没有加过流量」，并写进邮件
+     */
+    public function __construct(public string $kind, public int $id, public ?string $stage = null, public ?int $expiry = null, public bool $force = false, public array $context = [])
     {
         $this->onQueue(self::laneFor($kind, $force));
     }
@@ -129,10 +133,13 @@ class SendBillingMailJob implements ShouldQueue
         self::dispatch($stage === 1 ? self::KIND_EXPIRED : self::KIND_WINBACK, (int) $user->id, (string) $stage, (int) $user->expired_at);
     }
 
-    /** 流量提醒：stage 是 BillingDocumentService::TRAFFIC_WARN / TRAFFIC_EXHAUSTED；去重标记由扫描侧先打好 */
-    public static function dispatchTraffic(User $user, string $stage): void
+    /**
+     * 流量提醒：stage 是 BillingDocumentService::TRAFFIC_*（快用完 / 仅剩一点 / 已用完 / 单日用量异常）；
+     * 去重标记由 TrafficReminderService 先打好。
+     */
+    public static function dispatchTraffic(User $user, string $stage, array $context = []): void
     {
-        self::dispatch(self::KIND_TRAFFIC, (int) $user->id, $stage);
+        self::dispatch(self::KIND_TRAFFIC, (int) $user->id, $stage, null, false, $context);
     }
 
     public static function resendReceipt(Order $order): void
@@ -277,25 +284,43 @@ class SendBillingMailJob implements ShouldQueue
     }
 
     /**
-     * 流量提醒：执行时再核一遍用量（派发到执行之间流量重置了、或套餐升级了就不发），
-     * 用完那封要求当前确实 ≥ 100%，预警那封要求仍 ≥ 阈值。
+     * 流量提醒：执行时再核一遍（派发到执行之间流量重置、续费、加购了就不发）。
+     *   已用完：现在确实已用 ≥ 总量；
+     *   快用完 / 仅剩一点：还没用完，且剩余没有比判定时多（多了 = 加过流量，那一刻的判断已经不成立）；
+     *   这两条不成立、但判定时顺带发现了异常用量的，改发单独的异常提醒，不把那件事丢掉；
+     *   单日用量异常：只要账号还有效就发。
+     * 不管收据 / 账单邮件开没开都用这套模板（原来关掉时会退回一个写死「已使用 80%」的老模板）。
      */
     private function sendTraffic(BillingDocumentService $docs): ?string
     {
         $user = User::find($this->id);
-        // 和扫描一样只发给套餐有效的用户：派发后到期了也不再发
+        // 只发给套餐有效的用户：派发后到期了也不再发
         if (!$user || !$user->email || !$user->isActive() || !$user->remind_traffic || (int) $user->transfer_enable <= 0) {
             return null;
         }
         if (!NotificationPreference::allows($user, self::CATEGORY[self::KIND_TRAFFIC])) {
             return null;
         }
-        $percent = ((int) $user->u + (int) $user->d) * 100 / (int) $user->transfer_enable;
-        $stage = $this->stage === BillingDocumentService::TRAFFIC_EXHAUSTED ? BillingDocumentService::TRAFFIC_EXHAUSTED : BillingDocumentService::TRAFFIC_WARN;
-        if ($percent < ($stage === BillingDocumentService::TRAFFIC_EXHAUSTED ? 100 : BillingDocumentService::trafficWarnPercent())) {
-            return null;
+        $context = $this->context;
+        $total = (int) $user->transfer_enable;
+        $used = (int) $user->u + (int) $user->d;
+        $stage = in_array($this->stage, BillingDocumentService::TRAFFIC_STAGES, true) ? $this->stage : BillingDocumentService::TRAFFIC_WARN;
+
+        $still = match ($stage) {
+            BillingDocumentService::TRAFFIC_EXHAUSTED => $used >= $total,
+            BillingDocumentService::TRAFFIC_ANOMALY => isset($context['today_bytes'], $context['baseline']),
+            // 升级前派发的老任务没有 context：按原来的口径，仍 ≥ 预警阈值才发
+            default => $used < $total && (isset($context['remaining'])
+                ? $total - $used <= (int) $context['remaining']
+                : $used * 100 / $total >= BillingDocumentService::trafficWarnPercent()),
+        };
+        if (!$still) {
+            if ($stage === BillingDocumentService::TRAFFIC_ANOMALY || empty($context['anomaly']) || !isset($context['today_bytes'], $context['baseline'])) {
+                return null;
+            }
+            $stage = BillingDocumentService::TRAFFIC_ANOMALY;
         }
-        return $this->notify($user, $docs->traffic($user, $stage), 'billing.mail.traffic', null, null, $docs, null);
+        return $this->notify($user, $docs->traffic($user, $stage, $context), 'billing.mail.traffic', null, null, $docs, null);
     }
 
     /**

@@ -70,7 +70,6 @@ class MailService
             'processed_users' => 0,
             'expire_emails' => 0,
             'invoice_emails' => 0,
-            'traffic_emails' => 0,
             'expired_emails' => 0,
             'winback_emails' => 0,
             'errors' => 0,
@@ -79,7 +78,7 @@ class MailService
 
         User::select('id', 'email', 'expired_at', 'transfer_enable', 'u', 'd', 'remind_expire', 'remind_traffic',
             'plan_id', 'invoice_notified_at', 'invoice_final_notified_at', 'lifecycle_stage', 'lifecycle_expiry',
-            'mail_suppressed_at', 'auto_renew', 'balance', 'traffic_notified_level', 'next_reset_at', 'banned')
+            'mail_suppressed_at', 'auto_renew', 'balance', 'next_reset_at', 'banned')
             ->where(function ($query) {
                 $query->where('remind_expire', true)
                     ->orWhere('remind_traffic', true);
@@ -135,15 +134,7 @@ class MailService
                     $emailsSent++;
                 }
 
-                // 流量提醒：同一周期「用到阈值」「用完」各一封，用量回落后自动重新武装。
-                // 预警那封不和当天的账单 / 到期邮件叠发（明天再说），「用完」关系到服务可用性，照发
-                if ($user->remind_traffic && ($stage = $this->trafficStageDue($user)) !== null
-                    && ($emailsSent === 0 || $stage === 2)
-                    && $this->markTraffic($user, $stage)) {
-                    $this->remindTraffic($user, $stage);
-                    $statistics['traffic_emails']++;
-                    $emailsSent++;
-                }
+                // 流量提醒不在这里：改由 traffic:remind 每 5 分钟按最近上报的流量判（TrafficReminderService）
 
                 if ($emailsSent === 0) {
                     $statistics['skipped']++;
@@ -175,77 +166,6 @@ class MailService
             return true;
         }
         return false;
-    }
-
-    /**
-     * 这个周期该发哪一档流量提醒：1 = 用到阈值（默认 80%），2 = 用完；null = 不发。
-     * traffic_notified_level 记本周期已发到的档位；用量回落到阈值以下（流量重置、升级套餐、后台加流量）时清零，
-     * 下个周期从头再来。直接到 100% 的用户只收「用完」那一封，不补发预警。
-     */
-    private function trafficStageDue(User $user): ?int
-    {
-        // 只提醒套餐还在有效期内的用户：过期或没有套餐的人，用量提醒没有意义（他们收的是到期 / 挽回邮件），
-        // 不然每次扫描都会给一大批早已过期、流量停在 100% 的老用户发「流量已用完」
-        if (!$user->isActive()) {
-            return null;
-        }
-        $total = (int) $user->transfer_enable;
-        $level = (int) ($user->traffic_notified_level ?? 0);
-        if ($total <= 0) {
-            return null;
-        }
-        $percent = ((int) $user->u + (int) $user->d) * 100 / $total;
-        if ($percent < BillingDocumentService::trafficWarnPercent()) {
-            if ($level > 0) {
-                User::where('id', $user->id)->update(['traffic_notified_level' => 0]);
-                $user->setAttribute('traffic_notified_level', 0);
-            }
-            return null;
-        }
-        if ($percent >= 100) {
-            return $level < 2 && BillingDocumentService::trafficExhaustedEnabled() ? 2 : null;
-        }
-        return $level < 1 ? 1 : null;
-    }
-
-    /** 先打标记再派发（条件更新，两个进程同时跑也只有一个能改到） */
-    private function markTraffic(User $user, int $stage): bool
-    {
-        $changed = User::where('id', $user->id)
-            ->where(fn ($q) => $q->whereNull('traffic_notified_level')->orWhere('traffic_notified_level', '<', $stage))
-            ->update(['traffic_notified_level' => $stage, 'traffic_notified_at' => time()]);
-        if ($changed > 0) {
-            $user->setAttribute('traffic_notified_level', $stage);
-        }
-        return $changed > 0;
-    }
-
-    /**
-     * 派发流量提醒。开着收据 / 账单邮件时走 billing 模板（带用量、重置日期、加购入口）；
-     * 关掉时回落老的 remindTraffic 模板，只有预警这一档（老模板没有「用完」的文案）。
-     */
-    public function remindTraffic(User $user, int $stage = 1): void
-    {
-        if (BillingDocumentService::receiptEnabled()) {
-            SendBillingMailJob::dispatchTraffic($user, $stage === 2 ? BillingDocumentService::TRAFFIC_EXHAUSTED : BillingDocumentService::TRAFFIC_WARN);
-            return;
-        }
-        if ($stage !== 1 || $user->mail_suppressed_at !== null) {
-            return;   // 老模板直接发邮件：退信标记的用户不再往 SMTP 塞
-        }
-        SendEmailJob::dispatch([
-            'email' => $user->email,
-            'user_id' => $user->id,
-            'category' => NotificationPreference::USAGE,
-            'subject' => __('The traffic usage in :app_name has reached 80%', [
-                'app_name' => admin_setting('app_name', 'XBoard')
-            ]),
-            'template_name' => 'remindTraffic',
-            'template_value' => [
-                'name' => admin_setting('app_name', 'XBoard'),
-                'url' => admin_setting('app_url')
-            ]
-        ], MailLane::BULK);
     }
 
     /**

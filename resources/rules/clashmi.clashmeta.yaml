@@ -208,6 +208,7 @@ proxy-groups:
       - 🇹🇼 台湾节点
       - 🇺🇸 美国节点
       - 🇸🇬 新加坡节点
+  # 谷歌组末尾可选香港 [google-hk-20261206]：默认仍是日本；这组也承接 google-ai（Gemini、AI Studio），香港用不了 Gemini，所以只放最后
   - name: 📢 谷歌服务
     type: select
     proxies:
@@ -217,6 +218,7 @@ proxy-groups:
       - 自动选择
       - DIRECT
       - 🇺🇸 美国节点
+      - 🇭🇰 香港节点
   - name: 🍎 苹果服务
     type: select
     proxies:

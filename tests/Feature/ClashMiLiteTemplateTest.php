@@ -180,7 +180,8 @@ class ClashMiLiteTemplateTest extends TestCase
         $this->assertSame('REJECT', end($groups['自动选择']));
         $this->assertContains('【3x】中转|香港🇭🇰', $groups['🇭🇰 香港节点']);
         $this->assertNotContains('【3x】中转|香港🇭🇰', $groups['🇯🇵 日本节点']);
-        $this->assertSame(['🇯🇵 日本节点', '苏菲家宽', '自动选择', 'DIRECT', '🇺🇸 美国节点'], $groups['📢 谷歌服务']);
+        // 谷歌组末尾可选香港，默认仍是日本 [google-hk-20261206]
+        $this->assertSame(['🇯🇵 日本节点', '苏菲家宽', '自动选择', 'DIRECT', '🇺🇸 美国节点', '🇭🇰 香港节点'], $groups['📢 谷歌服务']);
         $this->assertContains('【3x】中转|日本樱花🇯🇵', $groups['🎬 解锁节点']);
         $this->assertContains('DOMAIN-SUFFIX,sufe.pro,苏菲家宽', $config['rules']);
     }

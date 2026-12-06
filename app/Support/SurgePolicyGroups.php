@@ -39,9 +39,10 @@ class SurgePolicyGroups
     private const CF = '/cf加速/iu';
     /**
      * 自动组排除的个别节点（照抄 Clash 模板的排除项）：
-     * seednet 3x/6x 路由特殊、vpngate 出口的日本 NTT/sony/softbank 不稳、尼日利亚和 AT&T 无限流量 vless 是特殊落地。
+     * seednet 3x/6x 路由特殊、vpngate 出口的日本 NTT/sony/softbank 不稳、尼日利亚和 AT&T 无限流量 vless 是特殊落地；
+     * 美国备用(动态)家宽三 出口大多时候不在美国，测速又显得特别快，会被自动组选中（2026-12-06）。
      */
-    private const AUTO_SKIP = '/(^中转[|]尼日利亚家宽🇳🇬$|^美国AT&T家宽无限流量🇺🇸vless$|^【[0-9.]+x】(中转|透传专线)[|]台湾seednet|日本(NTT|sony|softbank)家宽(🇯🇵)?$)/iu';
+    private const AUTO_SKIP = '/(^中转[|]尼日利亚家宽🇳🇬$|^美国AT&T家宽无限流量🇺🇸vless$|^【[0-9.]+x】(中转|透传专线)[|]台湾seednet|日本(NTT|sony|softbank)家宽(🇯🇵)?$|[|]美国备用(动态)?家宽三(🇺🇸)?$)/iu';
     /** 日本组整组不放的节点（Clash 模板同口径） */
     private const JP_SKIP = '/(^【[0-9.]+x】(中转|透传专线)[|]日本(NTT|sony|softbank)家宽(🇯🇵)?$|^(【1x】)?cf加速[|]日本(动态|KDDI|softbank)家宽🇯🇵$)/iu';
     /** 能解锁流媒体的线路（Clash 模板「🎬 解锁节点」同口径） */

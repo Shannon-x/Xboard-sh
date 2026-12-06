@@ -28,6 +28,20 @@ class SingBox extends AbstractProtocol
         Server::TYPE_HTTP,
     ];
     private $config;
+
+    /**
+     * 测速组（urltest）不放的节点，和 Clash Meta 模板、Surge 自动组的整名剔除同口径：
+     * 美国备用(动态)家宽三 出口大多时候不在美国，测速又显得特别快，会被自动选中（2026-12-06）。
+     * 选择组（selector）照旧列出全部节点，客户仍可手选。
+     */
+    private const URLTEST_SKIP = '/[|]美国备用(动态)?家宽三(🇺🇸)?$/u';
+
+    /** 测速组成员：去掉 URLTEST_SKIP 的节点；全被去掉时保留原样，免得组是空的 */
+    public static function urltestMembers(array $tags): array
+    {
+        $kept = array_values(array_filter($tags, fn($t) => !preg_match(self::URLTEST_SKIP, (string) $t)));
+        return $kept ?: $tags;
+    }
     const CUSTOM_TEMPLATE_FILE = 'resources/rules/custom.sing-box.json';
     const DEFAULT_TEMPLATE_FILE = 'resources/rules/default.sing-box.json';
 
@@ -160,9 +174,12 @@ class SingBox extends AbstractProtocol
                 $proxies[] = $httpConfig;
             }
         }
+        $tags = array_column($proxies, 'tag');
         foreach ($outbounds as &$outbound) {
-            if (in_array($outbound['type'], ['urltest', 'selector'])) {
-                array_push($outbound['outbounds'], ...array_column($proxies, 'tag'));
+            if ($outbound['type'] === 'urltest') {
+                array_push($outbound['outbounds'], ...self::urltestMembers($tags));
+            } elseif ($outbound['type'] === 'selector') {
+                array_push($outbound['outbounds'], ...$tags);
             }
         }
 

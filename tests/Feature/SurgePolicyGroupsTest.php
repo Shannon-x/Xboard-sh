@@ -220,6 +220,27 @@ class SurgePolicyGroupsTest extends TestCase
         $this->assertNotContains('【10x】三网优化|美国一🇺🇸', $unlock);
     }
 
+    /** 2026-12-06：美国备用(动态)家宽三 出口常不在美国、测速虚快，不进任何自动组，美国节点组里仍可手选 */
+    public function test_us_backup_home3_stays_out_of_auto_groups(): void
+    {
+        $names = [
+            '【1.5x】中转|美国一🇺🇸',
+            '【1.5x】中转|美国备用家宽三🇺🇸',
+            '【8x】透传专线|美国备用家宽三🇺🇸',
+            '【1x】CF加速|美国备用动态家宽三🇺🇸',
+            '【1.5x】中转|美国备用洛杉矶家宽🇺🇸',
+        ];
+        $g = $this->policyGroups($names);
+        foreach (['自动选择', '故障转移', '🇺🇸 美国自动'] as $auto) {
+            $this->assertSame(['【1.5x】中转|美国一🇺🇸', '【1.5x】中转|美国备用洛杉矶家宽🇺🇸'], $g[$auto]['members'], $auto);
+        }
+        $us = $g['🇺🇸 美国节点']['members'];
+        $this->assertContains('【1.5x】中转|美国备用家宽三🇺🇸', $us);
+        $this->assertContains('【1x】CF加速|美国备用动态家宽三🇺🇸', $us);
+        $this->assertNotContains('【1.5x】中转|美国备用家宽三🇺🇸', $g['🚇 1.5x 自动']['members']);
+        $this->assertContains('【1.5x】中转|美国备用家宽三🇺🇸', $g['🚇 1.5x 中转节点']['members']);
+    }
+
     public function test_default_template_only_references_generated_groups(): void
     {
         $tpl = file_get_contents(base_path('resources/rules/default.surge.conf'));

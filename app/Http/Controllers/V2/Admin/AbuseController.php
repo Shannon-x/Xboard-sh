@@ -200,7 +200,7 @@ class AbuseController extends Controller
         return $this->paginate($page);
     }
 
-    /** 对某用户的某条规则（不填 = 全部规则）不再预警，并把他这条规则下未处理的预警标成误报 */
+    /** 对某用户的某条规则（不填 = 全部规则）不再预警，并把该用户这条规则下未处理的预警标成误报 */
     public function exempt(Request $request)
     {
         $data = $request->validate([

@@ -27,6 +27,7 @@ use App\Http\Controllers\V2\Admin\TrafficResetController;
 use App\Http\Controllers\V2\Admin\CommissionPeriodController;
 use App\Http\Controllers\V2\Admin\WithdrawController;
 use App\Http\Controllers\V2\Admin\BillingController;
+use App\Http\Controllers\V2\Admin\RefundController;
 use App\Http\Controllers\V2\Admin\MailController;
 use App\Http\Controllers\V2\Admin\McpController;
 use Illuminate\Contracts\Routing\Registrar;
@@ -242,6 +243,22 @@ class AdminRoute
                 $router->get('/stats', [CommissionPeriodController::class, 'stats']);
                 $router->post('/approve', [CommissionPeriodController::class, 'approve']);
                 $router->post('/reject', [CommissionPeriodController::class, 'reject']);
+            });
+
+            // Refund：自助退款单的处理（与 Telegram 群里的按钮同一套流程）和退款规则 / 机器人设置
+            $router->group([
+                'prefix' => 'refund'
+            ], function ($router) {
+                $router->any('/fetch', [RefundController::class, 'fetch']);
+                $router->get('/stats', [RefundController::class, 'stats']);
+                $router->get('/detail', [RefundController::class, 'detail']);
+                $router->post('/claim', [RefundController::class, 'claim']);
+                $router->post('/release', [RefundController::class, 'release']);
+                $router->post('/complete', [RefundController::class, 'complete']);
+                $router->post('/reject', [RefundController::class, 'reject']);
+                $router->get('/config', [RefundController::class, 'config']);
+                $router->post('/config/save', [RefundController::class, 'saveConfig']);
+                $router->post('/config/token', [RefundController::class, 'rotateToken']);
             });
 
             // Billing：归档的收据 / 账单（查询、重发）与余额流水（查询、手工调整）

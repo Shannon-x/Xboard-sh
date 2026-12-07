@@ -6,6 +6,7 @@ use App\Jobs\Middleware\MailLaneThrottle;
 use App\Models\BillingDocument;
 use App\Models\CommissionWithdrawal;
 use App\Models\Order;
+use App\Models\RefundRequest;
 use App\Models\User;
 use App\Services\Billing\BillingArchive;
 use App\Services\Billing\BillingDocumentService;
@@ -42,12 +43,20 @@ class SendBillingMailJob implements ShouldQueue
     public const KIND_EXPIRED = 'expired';     // 到期当天：服务已暂停
     public const KIND_WINBACK = 'winback';     // 到期后第 N 天：挽回
     public const KIND_TRAFFIC = 'traffic';     // 流量用到阈值 / 用完
+    public const KIND_REFUND = 'refund';       // 自助退款：id 是 v2_refund_request 的 id，stage 是下面的 REFUND_*
+
+    /** 退款邮件的档：已收到申请 / 退款已完成 / 未通过；cancelled 只更新凭证快照、不发信（是用户自己撤的） */
+    public const REFUND_REQUESTED = 'requested';
+    public const REFUND_REFUNDED = 'refunded';
+    public const REFUND_REJECTED = 'rejected';
+    public const REFUND_CANCELLED = 'cancelled';
 
     /** 各类邮件对应的通知类别：收据 / 提现结果是交易类（null，永远发），账单与到期当天归「账单」，挽回归「营销」 */
     public const CATEGORY = [
         self::KIND_RECEIPT => null,
         self::KIND_PAYG_FLOOR => null,   // 与收据同为交易类：钱包里的钱被扣了，用户关不掉这封
         self::KIND_WITHDRAWAL => null,
+        self::KIND_REFUND => null,       // 交易类：退款进度用户关不掉
         self::KIND_INVOICE => NotificationPreference::BILLING,
         self::KIND_EXPIRED => NotificationPreference::BILLING,
         self::KIND_WINBACK => NotificationPreference::MARKETING,
@@ -89,7 +98,7 @@ class SendBillingMailJob implements ShouldQueue
             return MailLane::TRANSACTIONAL;
         }
         return match ($kind) {
-            self::KIND_RECEIPT, self::KIND_PAYG_FLOOR, self::KIND_WITHDRAWAL => MailLane::TRANSACTIONAL,
+            self::KIND_RECEIPT, self::KIND_PAYG_FLOOR, self::KIND_WITHDRAWAL, self::KIND_REFUND => MailLane::TRANSACTIONAL,
             default => MailLane::BULK,
         };
     }
@@ -125,6 +134,23 @@ class SendBillingMailJob implements ShouldQueue
     public static function dispatchWithdrawal(CommissionWithdrawal $withdrawal): void
     {
         self::dispatch(self::KIND_WITHDRAWAL, (int) $withdrawal->id)->afterCommit();
+    }
+
+    /** 退款单状态变化后派发：邮件与凭证内容到执行时按退款单当时的状态组装。 */
+    public static function dispatchRefund(RefundRequest $refund, string $stage): void
+    {
+        self::dispatch(self::KIND_REFUND, (int) $refund->id, $stage)->afterCommit();
+    }
+
+    /** 后台重发：按退款单现在的状态发对应的那一封 */
+    public static function resendRefund(RefundRequest $refund): void
+    {
+        $stage = match ($refund->status) {
+            RefundRequest::STATUS_REFUNDED => self::REFUND_REFUNDED,
+            RefundRequest::STATUS_REJECTED => self::REFUND_REJECTED,
+            default => self::REFUND_REQUESTED,
+        };
+        self::dispatch(self::KIND_REFUND, (int) $refund->id, $stage, null, true);
     }
 
     /** 到期后序列：第 1 档是「服务已暂停」，之后各档是挽回邮件（档号从 2 起，对应 billing_winback_days 的顺序）。 */
@@ -163,6 +189,7 @@ class SendBillingMailJob implements ShouldQueue
             self::KIND_RECEIPT => $this->sendReceipt($docs, $archive),
             self::KIND_PAYG_FLOOR => $this->sendPaygFloor($docs, $archive),
             self::KIND_WITHDRAWAL => $this->sendWithdrawal($docs),
+            self::KIND_REFUND => $this->sendRefund($docs, $archive),
             self::KIND_EXPIRED => $this->sendExpired($docs),
             self::KIND_WINBACK => $this->sendWinback($docs),
             self::KIND_TRAFFIC => $this->sendTraffic($docs),
@@ -263,6 +290,38 @@ class SendBillingMailJob implements ShouldQueue
             return null;
         }
         return $this->notify($user, $data, 'billing.mail.withdrawal', null, null, $docs, null);
+    }
+
+    /**
+     * 退款通知：先按退款单现在的状态重存凭证快照（面板里下载到的永远是最新状态的那份），再发这一档的邮件。
+     * 派发到执行之间状态又变了的不发：「已收到申请」排到时单子已经处理完，那封就过时了，后面那一档会自己发。
+     */
+    private function sendRefund(BillingDocumentService $docs, BillingArchive $archive): ?string
+    {
+        $refund = RefundRequest::find($this->id);
+        $user = $refund ? User::find($refund->user_id) : null;
+        if (!$refund || !$user) {
+            return null;
+        }
+        $data = $docs->refund($refund);
+        if ($data === null) {
+            return null;   // 用户没邮箱：没有凭证可开
+        }
+        $doc = $archive->storeRefund($refund, $data);
+        $current = match ($refund->status) {
+            RefundRequest::STATUS_REFUNDED => self::REFUND_REFUNDED,
+            RefundRequest::STATUS_REJECTED => self::REFUND_REJECTED,
+            RefundRequest::STATUS_CANCELLED => self::REFUND_CANCELLED,
+            default => self::REFUND_REQUESTED,
+        };
+        if ($current === self::REFUND_CANCELLED || (string) $this->stage !== $current) {
+            return null;
+        }
+        $data = $archive->data($doc, $docs) ?? $data;
+        $pdf = !empty($data['has_pdf'])
+            ? BillingDocumentService::withLocale(fn () => $docs->pdf($data), $doc->locale ?: null)
+            : null;
+        return $this->notify($user, $data, 'billing.mail.refund', $pdf, $doc, $docs, $archive);
     }
 
     private function sendExpired(BillingDocumentService $docs): ?string

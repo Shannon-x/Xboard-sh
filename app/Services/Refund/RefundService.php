@@ -1,0 +1,368 @@
+<?php
+
+namespace App\Services\Refund;
+
+use App\Jobs\SendBillingMailJob;
+use App\Models\BalanceLog;
+use App\Models\Order;
+use App\Models\OrderOpenState;
+use App\Models\PaymentVerification;
+use App\Models\RefundRequest;
+use App\Models\User;
+use App\Services\BalanceLedger;
+use App\Services\Billing\BillingDocumentService;
+use App\Services\PaymentEnforcement;
+use App\Services\RefundWatchService;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+
+/**
+ * 自助退款的状态流转。所有改动都在事务里先锁行再判断状态：两个人同时点、同一个按钮点两次，
+ * 只有第一次生效，后来的拿到 state_conflict。
+ *
+ *   申请   pending      账户恢复到这张订单开通前（套餐停用、用量冻结），申请前的状态存进 freeze_snapshot
+ *   认领   processing   只记处理人
+ *   释放   pending      认领人放弃，交给别人
+ *   完成   refunded     订单改为已取消、余额抵扣部分退回余额、佣金作废或扣回
+ *   拒绝   rejected     账户照 freeze_snapshot 恢复
+ *   撤销   cancelled    用户自己撤销（只能在被认领之前），账户照 freeze_snapshot 恢复
+ *
+ * 加锁顺序固定为：退款单 → 用户 → 订单 → 邀请人，与 OrderService::open（用户 → 订单）一致。
+ *
+ * 网关实付的钱由工作人员在网关后台原路退回，这里不调网关接口；「完成」就是工作人员确认钱已经退了。
+ */
+final class RefundService
+{
+    /**
+     * 用户申请退款。不符合条件抛 RefundException（reason = not_eligible:<原因>）。
+     */
+    public function request(User $user, Order $order, ?string $reason = null, ?string $reasonText = null): RefundRequest
+    {
+        $settings = RefundSettings::fromSettings();
+        $reason = in_array($reason, RefundRequest::REASONS, true) ? $reason : null;
+        $reasonText = $reasonText !== null ? mb_substr(trim($reasonText), 0, 500) : null;
+
+        $refund = DB::transaction(function () use ($user, $order, $settings, $reason, $reasonText) {
+            $lockedUser = User::lockForUpdate()->find($user->id);
+            $lockedOrder = Order::lockForUpdate()->find($order->id);
+            if (!$lockedUser || !$lockedOrder || (int) $lockedOrder->user_id !== (int) $lockedUser->id) {
+                throw new RefundException('not_found', '订单不存在');
+            }
+            $check = RefundEligibility::check($lockedUser, $lockedOrder, $settings);
+            if (!$check['eligible']) {
+                throw RefundException::notEligible((string) $check['reason']);
+            }
+            $state = OrderOpenState::find($lockedOrder->id);
+
+            // 冻结：账户回到这张订单开通前；开通之后用掉的流量记到恢复后的已用里（旧周期还在的话照常计）
+            $frozen = OrderOpenRecorder::stateOf($lockedUser);
+            $restored = (array) $state->before;
+            $restored['d'] = (int) ($restored['d'] ?? 0) + (int) $check['traffic_used'];
+            $this->applyState($lockedUser, $restored);
+
+            $now = time();
+            $refund = new RefundRequest([
+                'refund_no' => BillingDocumentService::documentNumber('RF', $now, 'refund:' . $lockedOrder->id . ':' . $now . ':' . bin2hex(random_bytes(4))),
+                'user_id' => (int) $lockedUser->id,
+                'order_id' => (int) $lockedOrder->id,
+                'trade_no' => (string) $lockedOrder->trade_no,
+                'status' => RefundRequest::STATUS_PENDING,
+                'amount_total' => $check['amount_total'],
+                'amount_cash' => $check['amount_cash'],
+                'amount_handling' => $check['amount_handling'],
+                'amount_balance' => $check['amount_balance'],
+                'payment_id' => $lockedOrder->payment_id,
+                'payment_name' => $check['amount_cash'] > 0 ? mb_substr((string) ($lockedOrder->payment?->name ?? ''), 0, 64) : null,
+                'callback_no' => $check['amount_cash'] > 0 ? (string) $lockedOrder->callback_no : null,
+                'order_type' => (int) $lockedOrder->type,
+                'period' => (string) $lockedOrder->period,
+                'plan_id' => $lockedOrder->plan_id,
+                'plan_name' => mb_substr((string) (((array) ($lockedOrder->plan_snapshot ?? []))['name'] ?? $lockedOrder->plan?->name ?? ('#' . $lockedOrder->plan_id)), 0, 128),
+                'paid_at' => (int) $lockedOrder->paid_at,
+                'traffic_used' => (int) $check['traffic_used'],
+                'traffic_limit' => (int) $check['traffic_limit'],
+                'window_hours' => (int) $check['window_hours'],
+                'reason' => $reason,
+                'reason_text' => $reasonText !== '' ? $reasonText : null,
+                'freeze_snapshot' => $frozen,
+                'card_version' => 1,
+                'card_synced_version' => 0,
+            ]);
+            $refund->log('requested', (string) $lockedUser->email);
+            $refund->save();
+            return $refund;
+        });
+
+        Log::info('[refund] 用户申请退款', ['refund_no' => $refund->refund_no, 'trade_no' => $refund->trade_no, 'user_id' => $refund->user_id]);
+        SendBillingMailJob::dispatchRefund($refund, SendBillingMailJob::REFUND_REQUESTED);
+        return $refund;
+    }
+
+    /** 用户撤销：只能在被认领之前。账户恢复到申请前。 */
+    public function cancel(User $user, RefundRequest $refund): RefundRequest
+    {
+        $refund = DB::transaction(function () use ($user, $refund) {
+            $locked = $this->lock($refund);
+            if ((int) $locked->user_id !== (int) $user->id) {
+                throw new RefundException('not_found', '退款单不存在');
+            }
+            if ($locked->status !== RefundRequest::STATUS_PENDING) {
+                throw RefundException::conflict($locked->status === RefundRequest::STATUS_PROCESSING
+                    ? '工作人员已经开始处理这笔退款，不能撤销了'
+                    : '这笔退款已经处理完了');
+            }
+            $this->unfreeze($locked);
+            $locked->status = RefundRequest::STATUS_CANCELLED;
+            $locked->resolved_at = time();
+            $locked->log('cancelled', (string) $user->email);
+            $locked->touchCard();
+            $locked->save();
+            return $locked;
+        });
+        SendBillingMailJob::dispatchRefund($refund, SendBillingMailJob::REFUND_CANCELLED);
+        return $refund;
+    }
+
+    /** 认领：我来处理 */
+    public function claim(RefundRequest $refund, RefundOperator $operator): RefundRequest
+    {
+        return DB::transaction(function () use ($refund, $operator) {
+            $locked = $this->lock($refund);
+            if ($locked->status !== RefundRequest::STATUS_PENDING) {
+                throw RefundException::conflict($this->describeState($locked));
+            }
+            $locked->status = RefundRequest::STATUS_PROCESSING;
+            $this->setHandler($locked, $operator);
+            $locked->claimed_at = time();
+            $locked->log('claimed', $operator->name);
+            $locked->touchCard();
+            $locked->save();
+            return $locked;
+        });
+    }
+
+    /** 释放：认领人自己或管理员把单子退回待处理 */
+    public function release(RefundRequest $refund, RefundOperator $operator): RefundRequest
+    {
+        return DB::transaction(function () use ($refund, $operator) {
+            $locked = $this->lock($refund);
+            if ($locked->status !== RefundRequest::STATUS_PROCESSING) {
+                throw RefundException::conflict($this->describeState($locked));
+            }
+            if (!$operator->isAdmin && !$operator->is($locked->handler_user_id, $locked->handler_tg_id)) {
+                throw new RefundException('forbidden', '这笔退款由 ' . $locked->handler_name . ' 处理，只有本人或管理员可以释放');
+            }
+            $locked->status = RefundRequest::STATUS_PENDING;
+            $locked->handler_user_id = null;
+            $locked->handler_tg_id = null;
+            $locked->handler_name = null;
+            $locked->claimed_at = null;
+            $locked->log('released', $operator->name);
+            $locked->touchCard();
+            $locked->save();
+            return $locked;
+        });
+    }
+
+    /**
+     * 完成：工作人员确认钱已在网关原路退回（纯余额支付的订单没有网关那一步，点完成即可）。
+     * 待处理的单也可以直接完成（只有一个人值班时不必先认领）。
+     */
+    public function complete(RefundRequest $refund, RefundOperator $operator, ?string $gatewayRefundNo = null): RefundRequest
+    {
+        $refund = DB::transaction(function () use ($refund, $operator, $gatewayRefundNo) {
+            $locked = $this->lock($refund);
+            if (!$locked->isOpen()) {
+                throw RefundException::conflict($this->describeState($locked));
+            }
+            $user = User::lockForUpdate()->find($locked->user_id);
+            $order = Order::lockForUpdate()->find($locked->order_id);
+            $meta = (array) ($locked->meta ?? []);
+
+            if ($order) {
+                // 先处理佣金（它按订单现在的佣金状态判断），再把订单翻成已取消
+                $commission = (new PaymentEnforcement())->revokeOrderCommission((int) $order->id);
+                if ($commission !== null) {
+                    $meta['commission'] = $commission;
+                }
+                // 已取消且保留网关交易号：不参与套餐变更折抵、不计收入与佣金，迟到的回调重投也不会把它重新开通
+                // （见 OrderService::reopenFromCancelled 对「收过款之后才取消」的处理）
+                $order->status = Order::STATUS_CANCELLED;
+                $order->save();
+                // 网关上这笔即将（或已经）显示为已退款：结束退款回查，免得把官方退款当成用户绕过我们退款
+                PaymentVerification::where('subject_type', PaymentVerification::SUBJECT_ORDER)
+                    ->where('subject_id', $order->id)
+                    ->whereNull('refunded_at')
+                    ->update([
+                        'refunded_at' => time(),
+                        'recheck_at' => null,
+                        'recheck_stage' => count(RefundWatchService::RECHECK_OFFSETS),
+                        'last_error' => '自助退款（官方流程），不处置',
+                    ]);
+            } else {
+                $meta['warnings'][] = 'order_missing';
+            }
+
+            if ($locked->amount_balance > 0) {
+                if ($user) {
+                    $user->balance = (int) ($user->balance ?? 0) + (int) $locked->amount_balance;
+                    $user->save();
+                    BalanceLedger::record($user, BalanceLog::TYPE_ORDER_CANCEL, (int) $locked->amount_balance, [
+                        'order_id' => $locked->order_id,
+                        'ref_type' => 'order',
+                        'ref_id' => (string) $locked->trade_no,
+                        'remark' => '订单退款（' . $locked->refund_no . '）：余额支付的部分退回',
+                        'operator_id' => $operator->userId,
+                    ]);
+                } else {
+                    $meta['warnings'][] = 'user_missing';
+                }
+            }
+
+            $locked->status = RefundRequest::STATUS_REFUNDED;
+            $locked->resolved_at = time();
+            $this->setHandler($locked, $operator);
+            $gatewayRefundNo = $gatewayRefundNo !== null ? mb_substr(trim($gatewayRefundNo), 0, 128) : '';
+            if ($gatewayRefundNo !== '') {
+                $locked->gateway_refund_no = $gatewayRefundNo;
+            }
+            $locked->meta = $meta ?: null;
+            $locked->log('refunded', $operator->name);
+            $locked->touchCard();
+            $locked->save();
+            return $locked;
+        });
+
+        Log::info('[refund] 退款完成', ['refund_no' => $refund->refund_no, 'trade_no' => $refund->trade_no, 'operator' => $operator->name]);
+        SendBillingMailJob::dispatchRefund($refund, SendBillingMailJob::REFUND_REFUNDED);
+        return $refund;
+    }
+
+    /**
+     * 拒绝：账户恢复到申请前。$code 是 RefundRequest::REJECT_CODES 的键；custom 时 $text 必填。
+     */
+    public function reject(RefundRequest $refund, RefundOperator $operator, string $code, ?string $text = null): RefundRequest
+    {
+        $text = mb_substr(trim((string) $text), 0, 500);
+        if (!array_key_exists($code, RefundRequest::REJECT_CODES)) {
+            throw new RefundException('invalid', '拒绝理由不在可选范围内');
+        }
+        $reasonText = $code === 'custom' ? $text : RefundRequest::REJECT_CODES[$code];
+        if ($reasonText === '') {
+            throw new RefundException('invalid', '请填写拒绝理由');
+        }
+
+        $refund = DB::transaction(function () use ($refund, $operator, $code, $reasonText) {
+            $locked = $this->lock($refund);
+            if (!$locked->isOpen()) {
+                throw RefundException::conflict($this->describeState($locked));
+            }
+            $this->unfreeze($locked);
+            $locked->status = RefundRequest::STATUS_REJECTED;
+            $locked->resolved_at = time();
+            $this->setHandler($locked, $operator);
+            $locked->reject_code = $code;
+            $locked->reject_reason = $reasonText;
+            $locked->log('rejected', $operator->name, $reasonText);
+            $locked->touchCard();
+            $locked->save();
+            return $locked;
+        });
+
+        Log::info('[refund] 退款被拒绝', ['refund_no' => $refund->refund_no, 'trade_no' => $refund->trade_no, 'operator' => $operator->name, 'code' => $code]);
+        SendBillingMailJob::dispatchRefund($refund, SendBillingMailJob::REFUND_REJECTED);
+        return $refund;
+    }
+
+    /** 机器人回报：这张卡片已经发到 / 更新到群里了 */
+    public function ackCard(int $id, int $version, ?int $chatId, ?int $messageId): void
+    {
+        DB::transaction(function () use ($id, $version, $chatId, $messageId) {
+            $locked = RefundRequest::lockForUpdate()->find($id);
+            if (!$locked) {
+                return;
+            }
+            // 回报的版本可能比现在旧（发送途中状态又变了）：只前进不后退，下一轮同步会再编辑一次
+            $locked->card_synced_version = max((int) $locked->card_synced_version, min($version, (int) $locked->card_version));
+            if ($chatId !== null && $messageId !== null) {
+                $locked->tg_chat_id = $chatId;
+                $locked->tg_message_id = $messageId;
+            }
+            $locked->save();
+        });
+    }
+
+    // ───────────────────────── 内部 ─────────────────────────
+
+    private function lock(RefundRequest $refund): RefundRequest
+    {
+        $locked = RefundRequest::lockForUpdate()->find($refund->id);
+        if (!$locked) {
+            throw new RefundException('not_found', '退款单不存在');
+        }
+        return $locked;
+    }
+
+    private function setHandler(RefundRequest $refund, RefundOperator $operator): void
+    {
+        $refund->handler_user_id = $operator->userId;
+        $refund->handler_tg_id = $operator->tgId;
+        $refund->handler_name = $operator->name;
+    }
+
+    /**
+     * 解冻：把账户恢复到申请前。申请之后用户又有新订单生效（处理期间本不该发生，后台手工开单除外）时
+     * 不能恢复，否则会冲掉那一单；记进 meta 让工作人员在卡片上看到。
+     */
+    private function unfreeze(RefundRequest $refund): void
+    {
+        $user = User::lockForUpdate()->find($refund->user_id);
+        $snapshot = $refund->freeze_snapshot;
+        $meta = (array) ($refund->meta ?? []);
+        if (!$user || !is_array($snapshot)) {
+            $meta['warnings'][] = 'restore_skipped';
+            $refund->meta = $meta;
+            return;
+        }
+        $newer = Order::where('user_id', $user->id)->where('id', '>', $refund->order_id)
+            ->whereIn('status', [Order::STATUS_PROCESSING, Order::STATUS_COMPLETED, Order::STATUS_DISCOUNTED])
+            ->exists();
+        if ($newer) {
+            $meta['warnings'][] = 'restore_skipped';
+            $refund->meta = $meta;
+            Log::warning('[refund] 申请后已有新订单生效，未自动恢复套餐', ['refund_no' => $refund->refund_no, 'user_id' => $user->id]);
+            return;
+        }
+        // 冻结期间流量不会再涨（套餐停用），已用量照申请前的原样放回
+        $this->applyState($user, $snapshot);
+    }
+
+    /**
+     * 把一份状态写回用户。UserObserver 在 plan_id / expired_at 变了而 next_reset_at 没变时会按月度规则
+     * 重算重置日：这里是照快照原样恢复，重置相关的三个字段保存后再直接写一遍，不让它被重算覆盖。
+     */
+    private function applyState(User $user, array $state): void
+    {
+        OrderOpenRecorder::apply($user, $state);
+        $user->save();
+        $pin = array_intersect_key($state, array_flip(['next_reset_at', 'last_reset_at', 'reset_count']));
+        if (array_key_exists('reset_count', $pin)) {
+            $pin['reset_count'] = (int) $pin['reset_count'];
+        }
+        if ($pin !== []) {
+            DB::table('v2_user')->where('id', $user->id)->update($pin);
+            $user->setRawAttributes(array_merge($user->getAttributes(), $pin), true);
+        }
+    }
+
+    private function describeState(RefundRequest $refund): string
+    {
+        return match ($refund->status) {
+            RefundRequest::STATUS_PENDING => '这笔退款还没有人认领',
+            RefundRequest::STATUS_PROCESSING => '这笔退款正由 ' . ($refund->handler_name ?: '其他人') . ' 处理',
+            RefundRequest::STATUS_REFUNDED => '这笔退款已由 ' . ($refund->handler_name ?: '其他人') . ' 完成',
+            RefundRequest::STATUS_REJECTED => '这笔退款已被 ' . ($refund->handler_name ?: '其他人') . ' 拒绝',
+            default => '用户已撤销这笔退款申请',
+        };
+    }
+}

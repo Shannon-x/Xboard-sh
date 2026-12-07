@@ -8,6 +8,7 @@ use App\Models\Coupon;
 use App\Models\Order;
 use App\Models\PaygLog;
 use App\Models\Plan;
+use App\Models\RefundRequest;
 use App\Models\User;
 use App\Services\Commission\WithdrawalConfig;
 use App\Services\Payg\PaygConfig;
@@ -239,6 +240,116 @@ class BillingDocumentService
             'amount' => max(0, (int) $order->total_amount) + max(0, (int) ($order->balance_amount ?? 0))
                 + max(0, (int) ($order->discount_amount ?? 0)) + max(0, (int) ($order->surplus_amount ?? 0)),
         ];
+    }
+
+    // ---------------------------------------------------------------- 退款凭证
+
+    /**
+     * 自助退款的凭证与通知邮件数据：一份数据同时出 PDF（退款凭证）和邮件正文。
+     *
+     * 内容跟着退款单现在的状态走：处理中 → 「已收到申请」，已退款 → 「退款已完成」，被拒绝 → 「未通过」
+     * （不附 PDF：没有退款，凭证只是留档）。用户撤销的没有邮件，只把凭证改盖「已撤销」。
+     * 结构照 Stripe 的退款收据：大号退款金额 + 状态，退回到哪里各多少，原订单 / 原收据编号，到账说明。
+     * 用户没邮箱时返回 null。
+     */
+    public function refund(RefundRequest $refund): ?array
+    {
+        $user = User::find($refund->user_id);
+        if (!$user || !$user->email) return null;
+
+        $status = (string) $refund->status;
+        $refunded = $status === RefundRequest::STATUS_REFUNDED;
+        $open = in_array($status, RefundRequest::OPEN, true);
+        $stage = match ($status) {
+            RefundRequest::STATUS_REFUNDED => 'refunded',
+            RefundRequest::STATUS_REJECTED => 'rejected',
+            default => 'requested',
+        };
+        $total = max(0, (int) $refund->amount_total);
+        $cash = max(0, (int) $refund->amount_cash);
+        $balance = max(0, (int) $refund->amount_balance);
+        $requestedAt = (int) ($refund->created_at ?: time());
+        $resolvedAt = $refund->resolved_at ? (int) $refund->resolved_at : null;
+        $receiptNo = BillingDocument::where('order_id', $refund->order_id)->where('kind', BillingDocument::KIND_RECEIPT)->value('doc_no');
+        $period = $this->periodName((string) $refund->period);
+        $typeKey = 'billing.type.' . (int) $refund->order_type;
+        $type = __($typeKey);
+        $rejectReason = $status === RefundRequest::STATUS_REJECTED
+            ? ((string) $refund->reject_reason !== '' ? (string) $refund->reject_reason : __('billing.refund.reason_default'))
+            : null;
+
+        $payments = [];
+        if ($cash > 0) {
+            $payments[] = ['label' => __('billing.refund.field.to_gateway'), 'method' => (string) ($refund->payment_name ?: '—'), 'amount' => $cash];
+        }
+        if ($balance > 0) {
+            // 这一行的标签已经写明去向，不再重复一遍「账户余额」
+            $payments[] = ['label' => __('billing.refund.field.to_balance'), 'method' => '', 'amount' => $balance];
+        }
+
+        $notes = [];
+        if ($open || $refunded) {
+            if ($cash > 0) $notes[] = __('billing.refund.note_arrival');
+            if ($balance > 0) $notes[] = __($refunded ? 'billing.refund.note_balance' : 'billing.refund.note_balance_pending', ['amount' => $this->money($balance)]);
+        }
+        if ($open) $notes[] = __('billing.refund.note_frozen');
+        if ($rejectReason !== null) $notes[] = __('billing.refund.note_restored');
+
+        $data = $this->base() + [
+            'kind' => 'refund',
+            'refund_id' => (int) $refund->id,
+            'refund_status' => $status,
+            'refund_stage' => $stage,
+            'doc_title' => __('billing.refund.doc_title'),
+            'doc_title_en' => __('billing.refund.doc_title_en'),
+            'stamp' => __('billing.refund.stamp_' . $status),
+            'stamp_soft' => !$refunded,
+            'doc_no' => (string) $refund->refund_no,
+            'trade_no' => (string) $refund->trade_no,
+            'receipt_no' => $receiptNo ? (string) $receiptNo : null,
+            'issued_at' => $this->date(time()),
+            'requested_at' => $this->dateTime($requestedAt),
+            'resolved_at' => $resolvedAt ? $this->dateTime($resolvedAt) : null,
+            'plan_name' => (string) $refund->plan_name,
+            'plan_period' => $period,
+            'reject_reason' => $rejectReason,
+            'bill_to' => ['email' => $user->email, 'id' => (int) $user->id],
+            'items' => [[
+                'name' => (string) $refund->plan_name,
+                'period' => $period,
+                'details' => $type === $typeKey ? [] : [$type],
+                'until' => null,
+                'amount' => $total,
+            ]],
+            'totals' => [],
+            'total' => $total,
+            'payments' => $payments,
+            'balance_due' => 0,
+            // 最后一行写「已退款 / 待退款 / 未退款」：只有真退了才用强调色
+            'amount_label' => __('billing.refund.field.' . ($refunded ? 'refunded' : ($open ? 'to_refund' : 'not_refunded'))),
+            'notes' => $notes,
+            'headline' => __('billing.refund.headline_' . $stage),
+            'intro' => __('billing.refund.intro_' . $stage, [
+                'trade_no' => (string) $refund->trade_no,
+                'amount' => $this->money($total),
+                'date' => $this->dateTime($resolvedAt ?: time()),
+                'reason' => (string) $rejectReason,
+            ]),
+            'cta_label' => __('billing.refund.cta_' . $stage),
+            'cta_url' => $stage === 'rejected' ? $this->url('/dashboard') : $this->url('/orders/' . rawurlencode((string) $refund->trade_no)),
+            'has_pdf' => $stage !== 'rejected',
+            'archive_note' => $stage !== 'rejected',
+            'alternatives' => [],
+        ];
+        $data['subject'] = __('billing.refund.subject_' . $stage, ['no' => $data['doc_no'], 'app' => $data['app_name']]);
+        $data['meta'] = array_values(array_filter([
+            [__('billing.refund.field.refund_no'), $data['doc_no']],
+            [__('billing.refund.field.trade_no'), $data['trade_no']],
+            $receiptNo ? [__('billing.refund.field.receipt_no'), (string) $receiptNo] : null,
+            [__('billing.refund.field.requested_at'), $data['requested_at']],
+            $resolvedAt ? [__('billing.refund.field.resolved_at'), $data['resolved_at']] : null,
+        ]));
+        return $this->decorate($data);
     }
 
     // ---------------------------------------------------------------- 按量月度保底

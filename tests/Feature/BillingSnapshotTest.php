@@ -373,6 +373,7 @@ class BillingSnapshotTest extends TestCase
         $this->assertSame([
             'total' => 3,
             'receipts' => 2,
+            'refunds' => 0,
             'invoices' => 1,
             'bytes' => (int) $a->size + (int) $b->size + (int) $c->size,
             'invoice_retention_days' => 0,

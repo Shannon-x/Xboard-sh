@@ -76,6 +76,7 @@ class Kernel extends HttpKernel
         'client' => \App\Http\Middleware\Client::class,
         'log' => \App\Http\Middleware\RequestLog::class,
         'server' => \App\Http\Middleware\Server::class,
+        'refund.bot' => \App\Http\Middleware\RefundBot::class,
         'abilities' => \Laravel\Sanctum\Http\Middleware\CheckAbilities::class,
         'ability' => \Laravel\Sanctum\Http\Middleware\CheckForAnyAbility::class,
     ];

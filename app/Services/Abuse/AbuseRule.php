@@ -30,15 +30,16 @@ final class AbuseRule
      *
      * 时间窗：hour = 访问记录里的一个整点小时；day = 面板时区的一天；now = 此刻。
      * 来自访问记录的判定（hour，以及 share_daily）只覆盖 Rust 节点。
+     * 访问记录只有连上的连接，所以扫描的几条数的是连通了的目标，阈值也是按这个定的。
      */
     public const METRICS = [
         'share_online' => [self::SHARE, 'now', '同时在线的来源网段', '个', 6],
         'share_daily' => [self::SHARE, 'day', '一天内出现过的来源网段', '个', 15],
         'traffic_daily' => [self::TRAFFIC, 'day', '单日流量', 'GB', 100],
         'traffic_spike' => [self::TRAFFIC, 'day', '单日流量远超本人平时', 'GB', 30],
-        'scan_sensitive' => [self::SCAN, 'hour', '一小时内连接敏感端口的不同 IP', '个', 200],
-        'scan_silent' => [self::SCAN, 'hour', '一小时内没有回应的不同 IP:端口', '个', 1000],
-        'scan_ports' => [self::SCAN, 'hour', '五分钟内对同一 IP 试过的不同端口', '个', 100],
+        'scan_sensitive' => [self::SCAN, 'hour', '一小时内在敏感端口上连通的不同 IP', '个', 50],
+        'scan_silent' => [self::SCAN, 'hour', '一小时内连上却没有任何返回的不同 IP:端口', '个', 300],
+        'scan_ports' => [self::SCAN, 'hour', '五分钟内在同一 IP 上连通的不同端口', '个', 100],
         'scan_brute' => [self::SCAN, 'hour', '一小时内对同一 IP 敏感端口的连接', '次', 300],
         'spam_conns' => [self::SPAM, 'hour', '一小时内发信端口的连接', '次', 30],
         'spam_servers' => [self::SPAM, 'hour', '一小时内连接的不同邮件服务器', '个', 10],

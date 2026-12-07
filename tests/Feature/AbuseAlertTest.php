@@ -100,7 +100,7 @@ class AbuseAlertTest extends TestCase
         foreach ([self::SCANNER, self::NORMAL, self::OTHER] as $uid) {
             DB::table('v2_user')->insert([
                 'id' => $uid, 'email' => "u{$uid}@example.test", 'password' => 'x', 'uuid' => "uuid-{$uid}",
-                'token' => "token-{$uid}", 'u' => 0, 'd' => 0, 't' => 0, 'created_at' => time(), 'updated_at' => time(),
+                'token' => "token-{$uid}", 'u' => 0, 'd' => 0, 't' => 0, 'created_at' => now()->getTimestamp(), 'updated_at' => now()->getTimestamp(),
             ]);
         }
         Bus::fake([SendTelegramJob::class, SendEmailJob::class]);
@@ -127,10 +127,10 @@ class AbuseAlertTest extends TestCase
         return new Client(['handler' => HandlerStack::create($handler), 'http_errors' => false]);
     }
 
-    /** 一行访问记录。state：1 结束，2 没连上，3 被拦截，0 中途上报 */
+    /** 一行访问记录。finished：1 结束，0 中途上报。节点只记连上的连接 */
     private function row(int $uid, string $host, int $port, array $with = []): array
     {
-        return $with + ['uid' => $uid, 'host' => $host, 'port' => $port, 'net' => 'tcp', 'src' => '198.51.100.7', 'up' => 300, 'down' => 2000, 'state' => 1];
+        return $with + ['uid' => $uid, 'host' => $host, 'port' => $port, 'net' => 'tcp', 'src' => '198.51.100.7', 'up' => 300, 'down' => 2000, 'finished' => 1];
     }
 
     /** 按节点的格式造一个批次并经真实接口上传 */
@@ -142,7 +142,7 @@ class AbuseAlertTest extends TestCase
         $users = [];
         foreach ($rows as $r) {
             $groups[$r['uid'] % 32] .= implode("\t", [
-                $r['uid'], $hourAt + 60, '1.5', $r['net'], $r['host'], $r['port'], 'direct', $r['src'], $r['up'], $r['down'], $r['state'],
+                $r['uid'], $hourAt + 60, '1.5', $r['net'], $r['host'], $r['port'], 'direct', $r['src'], $r['up'], $r['down'], $r['finished'],
             ]) . "\n";
             $users[$r['uid']] ??= [$r['uid'], 0, 0, 0];
             $users[$r['uid']][1]++;
@@ -210,16 +210,16 @@ class AbuseAlertTest extends TestCase
     public function test_a_batch_is_summarised_per_user(): void
     {
         $config = AbuseConfig::fromSettings();
-        $line = fn(array $r) => implode("\t", [$r['uid'], 1, '0.1', $r['net'], $r['host'], $r['port'], 'direct', $r['src'], $r['up'], $r['down'], $r['state']]);
+        $line = fn(array $r) => implode("\t", [$r['uid'], 1, '0.1', $r['net'], $r['host'], $r['port'], 'direct', $r['src'], $r['up'], $r['down'], $r['finished']]);
         $text = implode("\n", array_map($line, [
-            $this->row(7, '203.0.113.5', 22, ['down' => 0, 'state' => 2]),
-            $this->row(7, '203.0.113.5', 22, ['down' => 0, 'state' => 2]),
+            $this->row(7, '203.0.113.5', 22, ['down' => 0]),
+            $this->row(7, '203.0.113.5', 22, ['down' => 0]),
             $this->row(7, '203.0.113.6', 23),
-            $this->row(7, '2001:db8::9', 3389, ['down' => 0, 'state' => 3, 'src' => '2001:db8:aa:1::5']),
+            $this->row(7, '2001:db8::9', 3389, ['down' => 0, 'src' => '2001:db8:aa:1::5']),
             $this->row(7, '203.0.113.7', 51413, ['net' => 'udp', 'down' => 0]),
             $this->row(7, 'mx.mail.example', 25),
             $this->row(7, 'tracker.opentrackr.example', 1337),
-            $this->row(7, 'long.example.com', 443, ['state' => 0, 'src' => '198.51.100.99']),
+            $this->row(7, 'long.example.com', 443, ['finished' => 0, 'src' => '198.51.100.99']),
             $this->row(39, 'example.com', 443),
         ])) . "\nnot a row\n";
 
@@ -243,11 +243,11 @@ class AbuseAlertTest extends TestCase
     public function test_a_scanner_is_alerted_once_and_ordinary_users_are_not(): void
     {
         $this->admin(telegramId: 5001);
-        // 两个批次各 130 个不同 IP 的 22 端口，都没连上；另有 20 个 3389。合起来过 200 的默认阈值
+        // 两个批次各 130 个不同 IP 的 22 端口，连上了但没有任何返回；另有 20 个 3389。合起来过 50 的默认阈值
         foreach ([0, 1] as $batch) {
             $rows = $this->browsing(self::NORMAL);
             for ($i = 0; $i < 130; $i++) {
-                $rows[] = $this->row(self::SCANNER, "203.0.{$batch}.{$i}", 22, ['down' => 0, 'state' => 2]);
+                $rows[] = $this->row(self::SCANNER, "203.0.{$batch}.{$i}", 22, ['down' => 0]);
             }
             for ($i = 0; $i < 10; $i++) {
                 $rows[] = $this->row(self::SCANNER, "203.0.{$batch}.{$i}", 3389);
@@ -260,7 +260,7 @@ class AbuseAlertTest extends TestCase
         $this->check();
 
         $alert = AbuseAlert::sole();
-        $this->assertSame([self::SCANNER, 'scan', '2026-12-07', 'scan_sensitive', 260, 200, 1, AbuseAlert::STATUS_NEW], [
+        $this->assertSame([self::SCANNER, 'scan', '2026-12-07', 'scan_sensitive', 260, 50, 1, AbuseAlert::STATUS_NEW], [
             $alert->user_id, $alert->rule, (string) $alert->dt, $alert->metric, $alert->value, $alert->threshold, $alert->hits, $alert->status,
         ]);
         $this->assertSame(["vless-{$this->node->id}"], $alert->detail['nodes']);
@@ -273,7 +273,7 @@ class AbuseAlertTest extends TestCase
         $this->assertCount(1, $sent);
         $this->assertStringContainsString('滥用预警：扫描、爆破', $sent[0]);
         $this->assertStringContainsString('用户 #7 u7@example.test', $sent[0]);
-        $this->assertStringContainsString('一小时内连接敏感端口的不同 IP 260 个（阈值 200 个）', $sent[0]);
+        $this->assertStringContainsString('一小时内在敏感端口上连通的不同 IP 260 个（阈值 50 个）', $sent[0]);
         $this->assertStringContainsString('节点：东京 1', $sent[0]);
         $this->assertStringContainsString('端口：22（260 次）、3389（20 次）', $sent[0]);
 
@@ -285,15 +285,15 @@ class AbuseAlertTest extends TestCase
         // 下一个小时还在扫：还是这一条，时间窗加一，峰值抬高，不再推
         $this->travel(1)->hours();
         $rows = [];
-        for ($i = 0; $i < 300; $i++) {
-            $rows[] = $this->row(self::SCANNER, '203.1.' . intdiv($i, 250) . '.' . ($i % 250), 22, ['down' => 0, 'state' => 2]);
+        for ($i = 0; $i < 290; $i++) {
+            $rows[] = $this->row(self::SCANNER, '203.1.' . intdiv($i, 250) . '.' . ($i % 250), 22, ['down' => 0]);
         }
         $this->upload($rows, $this->hour + 3600);
         $this->check();
         $alert = AbuseAlert::sole();
-        $this->assertSame([2, 300], [$alert->hits, $alert->value]);
-        $this->assertSame(1000, AbuseConfig::fromSettings()->threshold('scan_silent'));
-        $this->assertArrayNotHasKey('scan_silent', $alert->detail['metrics'], '没回应的目标只有 300 个，没到 1000');
+        $this->assertSame([2, 290], [$alert->hits, $alert->value]);
+        $this->assertSame(300, AbuseConfig::fromSettings()->threshold('scan_silent'));
+        $this->assertArrayNotHasKey('scan_silent', $alert->detail['metrics'], '没有返回的目标只有 290 个，没到 300');
         $this->assertCount(1, $this->telegrams());
     }
 
@@ -311,7 +311,7 @@ class AbuseAlertTest extends TestCase
         // 8：正常收发邮件，两个服务器、几次连接
         $rows[] = $this->row(self::NORMAL, 'smtp.gmail.example', 587);
         $rows[] = $this->row(self::NORMAL, 'smtp.office.example', 587);
-        // 39：BT，60 个不同 IP 的高位端口（有的没回应）、22 次 tracker
+        // 39：BT，60 个不同 IP 的高位端口（有的没有返回）、22 次 tracker
         for ($i = 0; $i < 60; $i++) {
             $rows[] = $this->row(39, "198.18.0.{$i}", 20000 + $i * 7, ['net' => $i % 2 ? 'udp' : 'tcp', 'down' => $i % 3 ? 500 : 0]);
         }
@@ -320,8 +320,8 @@ class AbuseAlertTest extends TestCase
         }
         $this->upload($rows);
 
-        // 另一个用户：对同一个网站刷了 600 条连接，对同一台机器的 22 端口试了 60 次，又逐个试了它 150 个端口
-        DB::table('v2_user')->insert(['id' => 71, 'email' => 'u71@example.test', 'password' => 'x', 'uuid' => 'uuid-71', 'token' => 'token-71', 'u' => 0, 'd' => 0, 't' => 0, 'created_at' => time(), 'updated_at' => time()]);
+        // 另一个用户：对同一个网站刷了 600 条连接，对同一台机器的 22 端口试了 60 次，又连通了它 150 个端口
+        DB::table('v2_user')->insert(['id' => 71, 'email' => 'u71@example.test', 'password' => 'x', 'uuid' => 'uuid-71', 'token' => 'token-71', 'u' => 0, 'd' => 0, 't' => 0, 'created_at' => now()->getTimestamp(), 'updated_at' => now()->getTimestamp()]);
         $rows = [];
         for ($i = 0; $i < 600; $i++) {
             $rows[] = $this->row(71, 'victim.example.net', 443);
@@ -330,7 +330,7 @@ class AbuseAlertTest extends TestCase
             $rows[] = $this->row(71, '192.0.2.50', 22, ['down' => 100]);
         }
         for ($i = 0; $i < 150; $i++) {
-            $rows[] = $this->row(71, '192.0.2.50', 8000 + $i, ['down' => 0, 'state' => 2]);
+            $rows[] = $this->row(71, '192.0.2.50', 8000 + $i, ['down' => 0]);
         }
         $this->upload($rows);
 
@@ -348,7 +348,7 @@ class AbuseAlertTest extends TestCase
         $this->assertSame(36, $spam->detail['metrics']['spam_conns']['value'], '同一规则下的两条判定并在一条预警里');
         $p2p = AbuseAlert::where('rule', 'p2p')->sole();
         $this->assertSame(22, $p2p->detail['metrics']['p2p_trackers']['value']);
-        $this->assertSame(0, AbuseAlert::where('user_id', 39)->where('rule', 'scan')->count(), 'BT 连不上的高位端口不算扫描');
+        $this->assertSame(0, AbuseAlert::where('user_id', 39)->where('rule', 'scan')->count(), 'BT 没有返回的高位端口不算扫描');
         $flood = AbuseAlert::where('rule', 'flood')->sole();
         $this->assertSame(['victim.example.net:443' => 600, '192.0.2.50:22' => 60], $flood->detail['targets']);
         $scan = AbuseAlert::where('user_id', 71)->where('rule', 'scan')->sole();
@@ -430,11 +430,11 @@ class AbuseAlertTest extends TestCase
         $stat = function (int $uid, int $day, float $gbBilled, float $rate = 1) use ($gb, $today) {
             DB::table('v2_stat_user')->insert([
                 'user_id' => $uid, 'server_rate' => $rate, 'u' => (int) ($gbBilled * $gb * 0.1), 'd' => (int) ($gbBilled * $gb * 0.9),
-                'record_type' => 'd', 'record_at' => $today - $day * 86400, 'created_at' => time(), 'updated_at' => time(),
+                'record_type' => 'd', 'record_at' => $today - $day * 86400, 'created_at' => now()->getTimestamp(), 'updated_at' => now()->getTimestamp(),
             ]);
         };
         foreach ([71, 72, 73, 74] as $uid) {
-            DB::table('v2_user')->insert(['id' => $uid, 'email' => "u{$uid}@example.test", 'password' => 'x', 'uuid' => "uuid-{$uid}", 'token' => "token-{$uid}", 'u' => 0, 'd' => 0, 't' => 0, 'created_at' => time(), 'updated_at' => time()]);
+            DB::table('v2_user')->insert(['id' => $uid, 'email' => "u{$uid}@example.test", 'password' => 'x', 'uuid' => "uuid-{$uid}", 'token' => "token-{$uid}", 'u' => 0, 'd' => 0, 't' => 0, 'created_at' => now()->getTimestamp(), 'updated_at' => now()->getTimestamp()]);
         }
         // 7：今天实际 120 GB（两个倍率的节点各 60）
         $stat(7, 0, 60);
@@ -458,7 +458,7 @@ class AbuseAlertTest extends TestCase
             $stat(73, $day, 2);
         }
         // 74：上个月的月统计不算数
-        DB::table('v2_stat_user')->insert(['user_id' => 74, 'server_rate' => 1, 'u' => 0, 'd' => 500 * $gb, 'record_type' => 'm', 'record_at' => $today, 'created_at' => time(), 'updated_at' => time()]);
+        DB::table('v2_stat_user')->insert(['user_id' => 74, 'server_rate' => 1, 'u' => 0, 'd' => 500 * $gb, 'record_type' => 'm', 'record_at' => $today, 'created_at' => now()->getTimestamp(), 'updated_at' => now()->getTimestamp()]);
 
         $this->check();
 
@@ -506,11 +506,11 @@ class AbuseAlertTest extends TestCase
     {
         $admin = $this->admin(telegramId: 5001);
         admin_setting(['abuse_spam_conns' => 30]);
-        AbuseExemption::query()->insert(['user_id' => 8, 'rule' => 'spam', 'admin_id' => $admin->id, 'created_at' => time()]);
+        AbuseExemption::query()->insert(['user_id' => 8, 'rule' => 'spam', 'admin_id' => $admin->id, 'created_at' => now()->getTimestamp()]);
         // 13 个用户同时发垃圾邮件，其中 8 已被豁免
         $ids = [7, 8];
         for ($uid = 101; $uid <= 111; $uid++) {
-            DB::table('v2_user')->insert(['id' => $uid, 'email' => "u{$uid}@example.test", 'password' => 'x', 'uuid' => "uuid-{$uid}", 'token' => "token-{$uid}", 'u' => 0, 'd' => 0, 't' => 0, 'created_at' => time(), 'updated_at' => time()]);
+            DB::table('v2_user')->insert(['id' => $uid, 'email' => "u{$uid}@example.test", 'password' => 'x', 'uuid' => "uuid-{$uid}", 'token' => "token-{$uid}", 'u' => 0, 'd' => 0, 't' => 0, 'created_at' => now()->getTimestamp(), 'updated_at' => now()->getTimestamp()]);
             $ids[] = $uid;
         }
         $rows = [];
@@ -558,7 +558,7 @@ class AbuseAlertTest extends TestCase
         }
         // 预警打开之前就在库里的旧批次：不翻旧账
         $this->upload($rows, $this->hour - 3 * 3600);
-        AccessLogFile::query()->update(['created_at' => time() - 7 * 3600]);
+        AccessLogFile::query()->update(['created_at' => now()->getTimestamp() - 7 * 3600]);
         // 存储一时读不到的批次：留到下一轮
         $this->upload($rows);
         $this->failReads = true;
@@ -588,7 +588,7 @@ class AbuseAlertTest extends TestCase
         $this->check();
         AbuseAlert::create([
             'user_id' => 8, 'rule' => 'scan', 'dt' => '2026-12-07', 'metric' => 'scan_sensitive', 'value' => 900, 'threshold' => 200,
-            'hits' => 3, 'status' => AbuseAlert::STATUS_FALSE_ALARM, 'first_at' => time(), 'last_at' => time(), 'detail' => [],
+            'hits' => 3, 'status' => AbuseAlert::STATUS_FALSE_ALARM, 'first_at' => now()->getTimestamp(), 'last_at' => now()->getTimestamp(), 'detail' => [],
         ]);
 
         $this->artisan('abuse:digest', ['--once-per-day' => true])->assertSuccessful();
@@ -694,8 +694,8 @@ class AbuseAlertTest extends TestCase
     public function test_old_alerts_are_pruned_once_a_day(): void
     {
         $old = ['user_id' => 7, 'rule' => 'scan', 'metric' => 'scan_sensitive', 'value' => 900, 'threshold' => 200, 'detail' => []];
-        AbuseAlert::create($old + ['dt' => '2026-05-01', 'first_at' => time() - 200 * 86400, 'last_at' => time() - 200 * 86400]);
-        AbuseAlert::create($old + ['dt' => '2026-11-01', 'first_at' => time() - 36 * 86400, 'last_at' => time() - 36 * 86400]);
+        AbuseAlert::create($old + ['dt' => '2026-05-01', 'first_at' => now()->getTimestamp() - 200 * 86400, 'last_at' => now()->getTimestamp() - 200 * 86400]);
+        AbuseAlert::create($old + ['dt' => '2026-11-01', 'first_at' => now()->getTimestamp() - 36 * 86400, 'last_at' => now()->getTimestamp() - 36 * 86400]);
         $this->check();
         $this->assertSame(['2026-11-01'], AbuseAlert::pluck('dt')->map(fn($dt) => (string) $dt)->all());
     }

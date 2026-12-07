@@ -24,8 +24,6 @@ final class AccessLogQueryService
     public const SOFT_DEADLINE = 110;
     public const TOP_HOSTS = 100;
     private const CHUNK = 64;
-    /** 行尾的状态：0 长连接中途上报，1 已结束，2 没连上，3 被路由规则拦下（后两种没有流量） */
-    private const STATES = ['1' => '已结束', '2' => '连接失败', '3' => '被规则拦截'];
     private const CSV_HEADER = ['开始时间', '时长(秒)', '协议', '目标', '端口', '出站', '客户端 IP', '上行(字节)', '下行(字节)', '状态', '节点'];
 
     /** 某用户在一段日期内每天、每个节点的连接数和流量 */
@@ -141,7 +139,7 @@ final class AccessLogQueryService
                         $source,
                         $up,
                         $down,
-                        self::STATES[$finished] ?? '进行中',
+                        $finished === '1' ? '已结束' : '进行中',
                         $node,
                     ], ',', '"', '');
                 }

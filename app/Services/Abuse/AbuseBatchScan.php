@@ -6,17 +6,20 @@ namespace App\Services\Abuse;
  * 把访问记录批次里的一段（一个 gzip 成员解开后的文本）按用户归纳成预警要看的几个数。
  *
  * 行的格式见 AccessLogBatch：
- *   user  start  seconds  tcp|udp  host  port  outbound  source  up  down  state
- * state：0 长连接的中途上报，1 连接结束，2 没连上，3 被路由规则拦下。0 不算一次新连接。
+ *   user  start  seconds  tcp|udp  host  port  outbound  source  up  down  finished
+ * finished：1 连接结束，0 长连接的中途上报，不算一次新连接。
+ *
+ * 节点只记连上的连接，没连上的、被规则拦下的都不在记录里，这里也不要求节点为预警多记什么。
+ * 所以扫描类的几个数说的都是「连通了的」目标。
  *
  * 归纳结果（每个用户一个数组）：
  *   conns        连接数
  *   targets      "host:port" => 连接数
- *   sens         连过敏感端口的 IP => true
+ *   sens         在敏感端口上连通过的 IP => true
  *   sensTargets  敏感端口的 "host:port" => 连接数
  *   sensPorts    敏感端口 => 连接数
- *   silent       没有回应的 "ip:port" => true（只算 1024 以下和敏感端口，高位端口算 P2P）
- *   ports        ip => [port => true]，看有没有对同一 IP 逐个试端口
+ *   silent       连上却没有任何返回的 "ip:port" => true（只算 1024 以下和敏感端口，高位端口算 P2P）
+ *   ports        ip => [port => true]，看有没有在同一 IP 上连通一大片端口
  *   mail         发信端口的连接数
  *   mailHosts    邮件服务器 => true
  *   peers        直连过高位端口的 IP => true
@@ -31,7 +34,7 @@ final class AbuseBatchScan
     private const COLUMNS = 11;
     /** 一个用户在一个批次里每种集合最多记多少个成员，够判定就行，免得一个批次吃光内存 */
     private const SET_CAP = 20000;
-    /** 最多为多少个 IP 记它被试过的端口 */
+    /** 最多为多少个 IP 记它被连通过的端口 */
     private const PORT_HOSTS_CAP = 2000;
 
     /** @var array<string,string> */
@@ -81,8 +84,7 @@ final class AbuseBatchScan
                 $u['prefixes'][$this->prefixes[$source] ??= self::prefix($source)] = true;
             }
 
-            $state = $cols[10];
-            if ($state === '0') {
+            if ($cols[10] === '0') {
                 unset($u);
                 continue;
             }

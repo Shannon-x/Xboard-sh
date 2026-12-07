@@ -560,6 +560,9 @@ class SelfServiceRefundTest extends TestCase
         // 查单 / 待办 / 统计
         $this->bot('GET', '/lookup', ['tg_id' => 900002, 'q' => $order->trade_no])->assertStatus(200)->assertJsonPath('data.cards.0.refund_no', $refund->refund_no);
         $this->bot('GET', '/lookup', ['tg_id' => 123456, 'q' => $order->trade_no])->assertStatus(403);
+        $this->bot('GET', '/lookup', ['tg_id' => 900002, 'id' => $card['id']])->assertStatus(200)->assertJsonPath('data.cards.0.refund_no', $refund->refund_no);
+        $this->bot('GET', '/lookup', ['tg_id' => 900002, 'id' => 999999])->assertStatus(200)->assertJsonPath('data.cards', []);
+        $this->bot('GET', '/lookup', ['tg_id' => 123456, 'id' => $card['id']])->assertStatus(403);
         $this->bot('GET', '/pending', ['tg_id' => 900002])->assertStatus(200)->assertJsonPath('data.total', 0);
         $this->bot('GET', '/stats', ['tg_id' => 900002])->assertStatus(200)
             ->assertJsonPath('data.refunded_30d_count', 1)->assertJsonPath('data.refunded_30d_amount', 2000);

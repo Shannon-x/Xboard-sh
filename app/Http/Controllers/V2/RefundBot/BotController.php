@@ -144,11 +144,18 @@ class BotController extends Controller
         ]);
     }
 
-    /** /refund <退款单号 | 订单号>：查一张单 */
+    /**
+     * 查单。`q`：退款单号 / 订单号（/refund 命令）；`id`：退款单 ID（按钮回调里只带 ID，
+     * 机器人每次点按钮都按 ID 取一遍最新的卡片，顺带也就验了点击者的权限）。
+     */
     public function lookup(Request $request): JsonResponse
     {
         if ($denied = $this->requireOperator($request)) {
             return $denied;
+        }
+        if ($request->filled('id')) {
+            $refund = ctype_digit((string) $request->input('id')) ? RefundRequest::find((int) $request->input('id')) : null;
+            return $this->ok(['cards' => $refund ? [RefundPresenter::card($refund)] : []]);
         }
         return $this->ok(['cards' => RefundPresenter::cards(RefundQueue::lookup((string) $request->input('q', '')))]);
     }

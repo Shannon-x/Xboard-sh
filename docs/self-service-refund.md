@@ -71,7 +71,7 @@
 - `POST ack` `{id, version, chat_id?, message_id?}` 卡片已发出 / 已改好
 - `POST reminded` `{ids}`
 - `POST action` `{id, action: claim|release|complete|reject, tg_id, tg_name, reject_code?, reject_text?, gateway_refund_no?}`
-- `GET pending | lookup?q= | stats | settings | operator`（都带 `tg_id`）
+- `GET pending | lookup?q=`（或 `?id=`）`| stats | settings | operator`（都带 `tg_id`）
 - `POST settings` `{tg_id, changes}`、`POST bind` `{tg_id, chat_id, thread_id?}`（仅管理员）
 
 返回 `200 {"data": …}` 或 `4xx {"error": {"reason", "message"}, "card"?}`。`state_conflict`（409）时 `card` 是退款单现在的样子，机器人据此把卡片改对。

@@ -1,6 +1,7 @@
 <?php
 namespace App\Http\Routes\V2;
 
+use App\Http\Controllers\V2\Admin\AbuseController;
 use App\Http\Controllers\V2\Admin\AccessLogController;
 use App\Http\Controllers\V2\Admin\AuthController;
 use App\Http\Controllers\V2\Admin\ConfigController;
@@ -192,6 +193,17 @@ class AdminRoute
                 $router->post('/queries', [AccessLogController::class, 'queries']);
                 $router->post('/result', [AccessLogController::class, 'result']);
                 $router->post('/testStorage', [AccessLogController::class, 'testStorage']);
+            });
+            // 滥用预警：和访问记录一样全部 POST，只读令牌调不到，每次查看和处理都进审计日志
+            $router->group([
+                'prefix' => 'abuse'
+            ], function ($router) {
+                $router->post('/overview', [AbuseController::class, 'overview']);
+                $router->post('/alerts', [AbuseController::class, 'alerts']);
+                $router->post('/handle', [AbuseController::class, 'handle']);
+                $router->post('/exemptions', [AbuseController::class, 'exemptions']);
+                $router->post('/exempt', [AbuseController::class, 'exempt']);
+                $router->post('/unexempt', [AbuseController::class, 'unexempt']);
             });
             $router->group([
                 'prefix' => 'stat'

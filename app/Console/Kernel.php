@@ -81,6 +81,10 @@ class Kernel extends ConsoleKernel
         // 用户访问记录：批次小计每 5 分钟并入日汇总；过期的对象、目录、汇总和导出每天清一次
         $schedule->command('access-log:flush')->everyFiveMinutes()->onOneServer()->withoutOverlapping(10)->runInBackground();
         $schedule->command('access-log:prune')->dailyAt('3:25')->onOneServer()->withoutOverlapping(120)->runInBackground();
+        // 滥用预警：扫新到的访问记录批次，判定共享、流量、扫描、垃圾邮件、P2P、高频连接；后台没开时命令直接返回。
+        // 只预警不处置。邮件日报做法同支付异常日报：9:00 起每 15 分钟看一次，当天没发过才发
+        $schedule->command('abuse:check')->everyFiveMinutes()->onOneServer()->withoutOverlapping(10)->runInBackground();
+        $schedule->command('abuse:digest', ['--once-per-day'])->everyFifteenMinutes()->between('9:00', '23:59')->onOneServer()->withoutOverlapping(30)->runInBackground();
         // 收据 / 账单归档：收据 PDF 过保留期只删文件（可重建），已结清 / 失效的旧账单连记录删，防止归档无限膨胀
         $schedule->command('billing:prune-documents')->dailyAt('3:40')->onOneServer()->withoutOverlapping(120)->runInBackground();
         // 失败任务表（failed_jobs）：原来从不清理，一张卡住的单两天就能刷几百条。保留 30 天，

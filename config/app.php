@@ -179,6 +179,7 @@ return [
         App\Providers\PluginServiceProvider::class,
         App\Providers\ProtocolServiceProvider::class,
         App\Providers\AccessLogServiceProvider::class,
+        App\Providers\AbuseServiceProvider::class,
 
     ],
 

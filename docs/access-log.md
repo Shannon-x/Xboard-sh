@@ -35,10 +35,10 @@ Rust 节点（sufe-node-rust）按连接记下「哪个用户、什么时候、�
 一批 = 一行 JSON 头 + `\n` + 32 个 gzip 成员。每行明细是制表符分隔：
 
 ```
-user_id  started_at  seconds  tcp|udp  host  port  outbound|-  source_ip  up  down  finished(1|0)
+user_id  started_at  seconds  tcp|udp  host  port  outbound|-  source_ip  up  down  state(0|1|2|3)
 ```
 
-`finished=0` 是长连接的中途上报，`up`/`down` 是距上次上报的增量，所以同一连接的多行可以直接相加。域名统一小写；不是合法域名的目标名写成 `[redacted]`，不会把任意字节写进日志。
+最后一列是状态：`1` 连接结束；`0` 是长连接的中途上报，`up`/`down` 是距上次上报的增量，所以同一连接的多行可以直接相加；`2` 是没连上、`3` 是被路由规则拦下，这两种没有流量，是给[滥用预警](abuse-alert.md)看扫描用的（较早的节点版本不记这两种）。域名统一小写；不是合法域名的目标名写成 `[redacted]`，不会把任意字节写进日志。
 
 ## 表
 

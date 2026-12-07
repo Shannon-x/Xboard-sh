@@ -457,6 +457,7 @@ class SelfServiceRefundTest extends TestCase
         $this->assertStringStartsWith('%PDF', $pdf->getContent());
         $list = collect($this->getJson('/api/v1/user/billing/documents')->json('data'));
         $this->assertSame(['refunded'], $list->where('type', 'refund')->pluck('status')->values()->all());
+        $this->assertSame($order->trade_no, $list->firstWhere('type', 'refund')['order_trade_no'], '退款凭证能跳回它的订单');
     }
 
     public function test_rejection_mail_carries_the_reason_and_cancel_sends_nothing_misleading(): void

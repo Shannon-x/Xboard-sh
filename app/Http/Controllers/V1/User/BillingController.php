@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\BalanceLog;
 use App\Models\BillingDocument;
 use App\Models\Order;
+use App\Models\RefundRequest;
 use App\Models\User;
 use App\Services\Billing\BillingDocumentService;
 use App\Services\Billing\BillingPayService;
@@ -25,6 +26,8 @@ class BillingController extends Controller
         $docs = BillingDocument::where('user_id', $user->id)->orderBy('id', 'desc')->limit(200)->get();
         // 收据挂它的订单，账单挂免登录付款链接下的那一单（有的话）
         $tradeNos = Order::whereIn('id', $docs->map(fn (BillingDocument $d) => $d->order_id ?: $d->pay_order_id)->filter()->all())->pluck('trade_no', 'id');
+        // 退款凭证挂在退款单上（order_id 为空），订单号从退款单取，面板才能从凭证跳回那张订单
+        $refundTradeNos = RefundRequest::whereIn('id', $docs->pluck('refund_id')->filter()->all())->pluck('trade_no', 'id');
         // 下载链接一小时后失效；面板据 download_expires_at 在过期前重新拉一次列表
         $expires = time() + BillingDocument::LINK_TTL;
         return $this->success($docs->map(fn (BillingDocument $d) => [
@@ -40,7 +43,9 @@ class BillingController extends Controller
             'created_at' => (int) $d->created_at,
             'sent_at' => $d->sent_at ? (int) $d->sent_at : null,
             'channel' => $d->channel,
-            'order_trade_no' => ($d->order_id ?: $d->pay_order_id) ? ($tradeNos[$d->order_id ?: $d->pay_order_id] ?? null) : null,
+            'order_trade_no' => ($d->order_id ?: $d->pay_order_id)
+                ? ($tradeNos[$d->order_id ?: $d->pay_order_id] ?? null)
+                : ($d->refund_id ? ($refundTradeNos[$d->refund_id] ?? null) : null),
             'expired_at' => $d->expired_at ? (int) $d->expired_at : null,
             'download_path' => $d->downloadPath($expires),
             'download_expires_at' => $expires,

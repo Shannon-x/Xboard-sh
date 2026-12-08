@@ -33,14 +33,15 @@ final class EpayOrderQuery
 
     /**
      * @param array $config 支付配置（url / pid / key）
-     * @return array{outcome: string, status: ?int, money: ?int, refund_money: ?int, type: ?string, out_trade_no: ?string, raw_code: mixed, msg: string}
+     * @return array{outcome: string, status: ?int, money: ?int, refund_money: ?int, type: ?string, out_trade_no: ?string, api_trade_no: ?string, raw_code: mixed, msg: string}
      *         money / refund_money 为分（refund_money 只有 V2 部分退款时才有）；msg 已去掉 URL 查询串与密钥，可以直接落库或推送。
+     *         api_trade_no 是支付宝 / 微信侧的交易号（支付商叫「接口单号」），网关回了才有。
      */
     public static function query(array $config, string $gatewayTradeNo): array
     {
         $result = [
             'outcome' => self::ERROR, 'status' => null, 'money' => null, 'refund_money' => null, 'type' => null,
-            'out_trade_no' => null, 'raw_code' => null, 'msg' => '',
+            'out_trade_no' => null, 'api_trade_no' => null, 'raw_code' => null, 'msg' => '',
         ];
         if (EpayV2::enabledFor($config)) {
             return self::queryV2($config, $gatewayTradeNo, $result);
@@ -88,6 +89,7 @@ final class EpayOrderQuery
                 : null;
             $result['type'] = isset($json['type']) ? mb_substr((string) $json['type'], 0, 32) : null;
             $result['out_trade_no'] = isset($json['out_trade_no']) ? (string) $json['out_trade_no'] : null;
+            $result['api_trade_no'] = self::apiTradeNo($json);
             return $result;
         }
 
@@ -161,6 +163,7 @@ final class EpayOrderQuery
                 : null;
             $result['type'] = isset($json['type']) ? mb_substr((string) $json['type'], 0, 32) : null;
             $result['out_trade_no'] = isset($json['out_trade_no']) ? (string) $json['out_trade_no'] : null;
+            $result['api_trade_no'] = self::apiTradeNo($json);
             $refundMoney = $json['refundmoney'] ?? null;
             $result['refund_money'] = is_string($refundMoney) || is_int($refundMoney)
                 ? PaymentGuard::decimalToMinor((string) $refundMoney)
@@ -169,6 +172,16 @@ final class EpayOrderQuery
         }
         $result['outcome'] = self::classifyRefusal($result['msg']);
         return $result;
+    }
+
+    private static function apiTradeNo(array $json): ?string
+    {
+        $value = $json['api_trade_no'] ?? null;
+        if (!is_string($value) && !is_int($value)) {
+            return null;
+        }
+        $value = trim((string) $value);
+        return $value !== '' ? mb_substr($value, 0, 64) : null;
     }
 
     /** 网关明确拒绝（V1 code≠1、V2 code≠0）时按提示语区分「没有这笔」与「商户 / 签名不对」 */

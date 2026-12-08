@@ -2,11 +2,13 @@
 
 namespace App\Services\Refund;
 
+use App\Jobs\FetchRefundApiTradeNoJob;
 use App\Jobs\SendBillingMailJob;
 use App\Models\BalanceLog;
 use App\Models\Order;
 use App\Models\OrderOpenState;
 use App\Models\PaymentVerification;
+use App\Models\RefundQr;
 use App\Models\RefundRequest;
 use App\Models\User;
 use App\Services\BalanceLedger;
@@ -40,14 +42,17 @@ final class RefundService
 {
     /**
      * 用户申请退款。不符合条件抛 RefundException（reason = not_eligible:<原因>）。
+     *
+     * 有网关实付要原路退回（amount_cash > 0）的申请必须附收款码（$qr，见 RefundQrImage）：卡片发给支付商，
+     * 有些单子原路退不回去，支付商按收款码转账。纯余额支付的不进群，传了也不存。
      */
-    public function request(User $user, Order $order, ?string $reason = null, ?string $reasonText = null): RefundRequest
+    public function request(User $user, Order $order, ?string $reason = null, ?string $reasonText = null, ?RefundQrImage $qr = null): RefundRequest
     {
         $settings = RefundSettings::fromSettings();
         $reason = in_array($reason, RefundRequest::REASONS, true) ? $reason : null;
         $reasonText = $reasonText !== null ? mb_substr(trim($reasonText), 0, 500) : null;
 
-        $refund = DB::transaction(function () use ($user, $order, $settings, $reason, $reasonText) {
+        $refund = DB::transaction(function () use ($user, $order, $settings, $reason, $reasonText, $qr) {
             $lockedUser = User::lockForUpdate()->find($user->id);
             $lockedOrder = Order::lockForUpdate()->find($order->id);
             if (!$lockedUser || !$lockedOrder || (int) $lockedOrder->user_id !== (int) $lockedUser->id) {
@@ -56,6 +61,9 @@ final class RefundService
             $check = RefundEligibility::check($lockedUser, $lockedOrder, $settings);
             if (!$check['eligible']) {
                 throw RefundException::notEligible((string) $check['reason']);
+            }
+            if ($check['amount_cash'] > 0 && $qr === null) {
+                throw new RefundException('qr_required', '请上传您的支付宝或微信收款码');
             }
             $state = OrderOpenState::find($lockedOrder->id);
 
@@ -98,11 +106,18 @@ final class RefundService
             ]);
             $refund->log('requested', (string) $lockedUser->email);
             $refund->save();
+            if ($check['amount_cash'] > 0 && $qr !== null) {
+                RefundQr::store((int) $refund->id, $qr);
+            }
             return $refund;
         });
 
         Log::info('[refund] 用户申请退款', ['refund_no' => $refund->refund_no, 'trade_no' => $refund->trade_no, 'user_id' => $refund->user_id]);
         SendBillingMailJob::dispatchRefund($refund, SendBillingMailJob::REFUND_REQUESTED);
+        if ($refund->callback_no) {
+            // 接口单号（支付宝 / 微信侧的交易号）给支付商对账用，向网关查到后卡片会刷新一次
+            FetchRefundApiTradeNoJob::dispatch((int) $refund->id);
+        }
         return $refund;
     }
 

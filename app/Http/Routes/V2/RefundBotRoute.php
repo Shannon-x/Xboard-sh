@@ -24,6 +24,7 @@ class RefundBotRoute
             $router->post('/action', [BotController::class, 'action']);
             $router->get('/pending', [BotController::class, 'pending']);
             $router->get('/lookup', [BotController::class, 'lookup']);
+            $router->get('/qr', [BotController::class, 'qr']);
             $router->get('/stats', [BotController::class, 'stats']);
             $router->get('/settings', [BotController::class, 'settings']);
             $router->post('/settings', [BotController::class, 'saveSettings']);

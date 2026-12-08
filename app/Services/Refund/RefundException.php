@@ -9,6 +9,8 @@ namespace App\Services\Refund;
  *   state_conflict        退款单已不在可以做这个动作的状态（被别人处理了 / 用户撤销了）
  *   claim_first           用户还能撤销的时候就想确认退款：先认领（立刻关掉用户的撤销）再去退
  *   cancel_locked         冷静期已过或已被认领，用户不能再撤销
+ *   qr_required           要原路退回网关的申请没有附收款码（支付商要按收款码退款）
+ *   qr_invalid            收款码图片打不开 / 格式不对 / 太大或太小
  *   forbidden             没有权限
  *   not_found             退款单不存在
  *   invalid               参数不对

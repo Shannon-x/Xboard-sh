@@ -55,7 +55,7 @@ final class RefundQueue
     }
 
     /**
-     * 机器人查单：退款单号 / 订单号 / 网关交易号 / 退款单 ID，精确匹配，最多 5 张（同一订单可能有旧单）。
+     * 机器人查单：退款单号 / 订单号 / 系统单号（网关交易号）/ 接口单号 / 退款单 ID，精确匹配，最多 5 张（同一订单可能有旧单）。
      * 只查群里看得到的单（见 RefundRequest::scopeForGroup）：冷静期里的申请不能被群里的人提前调出来。
      */
     public static function lookup(string $term): \Illuminate\Support\Collection
@@ -65,7 +65,7 @@ final class RefundQueue
             return collect();
         }
         return RefundRequest::forGroup()->where(function (Builder $q) use ($term) {
-            $q->where('refund_no', $term)->orWhere('trade_no', $term)->orWhere('callback_no', $term);
+            $q->where('refund_no', $term)->orWhere('trade_no', $term)->orWhere('callback_no', $term)->orWhere('api_trade_no', $term);
             if (ctype_digit($term) && strlen($term) <= 18) {
                 $q->orWhere('id', (int) $term);
             }

@@ -152,9 +152,17 @@ final class RefundPresenter
     public static function groupCard(RefundRequest $refund): array
     {
         $order = Order::find($refund->order_id, ['id', 'total_amount', 'handling_amount']);
+        $meta = (array) ($refund->meta ?? []);
         $timeline = [];
+        $handedOver = false;
         foreach ((array) ($refund->timeline ?? []) as $entry) {
             $action = (string) ($entry['action'] ?? '');
+            // 交给群之前的事（用户申请、冷静期里被拒又撤回拒绝）和支付商无关，不下发；
+            // 从第一条交接或处理人的动作起才算群里的记录
+            $handedOver = $handedOver || !in_array($action, ['requested', 'rejected', 'reopened', 'cancelled'], true);
+            if (!$handedOver) {
+                continue;
+            }
             $staff = in_array($action, ['claimed', 'released', 'refunded'], true);
             $timeline[] = array_filter([
                 'at' => (int) ($entry['at'] ?? 0),
@@ -183,6 +191,8 @@ final class RefundPresenter
             'handler_name' => $refund->handler_name,
             'handler_tg_id' => $refund->handler_tg_id ? (int) $refund->handler_tg_id : null,
             'gateway_refund_no' => $refund->gateway_refund_no,
+            // 这张单在群里被撤回过（旧卡片停在「已撤回 · 不用退款」），商户又撤回了拒绝：现在这张是重新发出来的
+            'reissued' => !empty($meta['reissued_at']),
             'timeline' => $timeline,
             'card_version' => (int) $refund->card_version,
             'tg_chat_id' => $refund->tg_chat_id ? (int) $refund->tg_chat_id : null,

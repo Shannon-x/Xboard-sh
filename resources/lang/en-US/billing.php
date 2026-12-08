@@ -312,6 +312,7 @@ return [
     // Self-service refunds: the refund document (PDF) and three notification emails
     'refund' => [
         'subject_requested' => 'We received your refund request :no - :app',
+        'subject_reopened' => 'Your refund request has been reopened :no - :app',
         'subject_refunded' => 'Your refund is complete :no - :app',
         'subject_rejected' => 'Your refund request was declined :no - :app',
         'doc_title' => 'Refund',
@@ -322,9 +323,11 @@ return [
         'stamp_rejected' => 'DECLINED',
         'stamp_cancelled' => 'WITHDRAWN',
         'headline_requested' => 'We received your refund request',
+        'headline_reopened' => 'Your refund request has been reopened',
         'headline_refunded' => 'Your refund is complete',
         'headline_rejected' => 'Your refund request was declined',
         'intro_requested' => 'Your request for a full refund of order :trade_no (:amount) has been submitted. The plan from this order is now paused. Our staff will process it as soon as possible and email you the result.',
+        'intro_reopened' => 'Our staff have reopened your request for a full refund of order :trade_no (:amount). Please disregard the earlier notice that it was declined. The plan from this order is paused again, and we will email you the result.',
         'intro_refunded' => 'The refund of :amount for order :trade_no was completed on :date. The refund document is attached to this email as a PDF.',
         'intro_rejected' => 'Sorry, the refund request for order :trade_no was declined: :reason. Your plan has been restored and works as before.',
         'cta_requested' => 'Track this refund',

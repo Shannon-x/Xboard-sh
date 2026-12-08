@@ -312,6 +312,7 @@ return [
     // 自助退款：退款憑證（PDF）與三封通知郵件（已收到申請 / 退款已完成 / 未通過）
     'refund' => [
         'subject_requested' => '已收到您的退款申請 :no - :app',
+        'subject_reopened' => '您的退款申請已重新受理 :no - :app',
         'subject_refunded' => '退款已完成 :no - :app',
         'subject_rejected' => '退款申請未通過 :no - :app',
         'doc_title' => '退款憑證',
@@ -322,9 +323,11 @@ return [
         'stamp_rejected' => '未通過',
         'stamp_cancelled' => '已撤銷',
         'headline_requested' => '我們已收到您的退款申請',
+        'headline_reopened' => '您的退款申請已重新受理',
         'headline_refunded' => '退款已完成',
         'headline_rejected' => '退款申請未通過',
         'intro_requested' => '訂單 :trade_no 的全額退款申請已提交，退款金額 :amount。對應的套餐已經停用，工作人員會盡快處理，處理結果會再發郵件通知您。',
+        'intro_reopened' => '訂單 :trade_no 的全額退款申請已由工作人員重新受理，退款金額 :amount，此前的「未通過」通知作廢。對應的套餐已經再次停用，處理結果會再發郵件通知您。',
         'intro_refunded' => '訂單 :trade_no 的退款 :amount 已於 :date 處理完成。退款憑證 PDF 已附在這封郵件中。',
         'intro_rejected' => '很抱歉，訂單 :trade_no 的退款申請未能通過：:reason。您的套餐已經恢復，可以繼續正常使用。',
         'cta_requested' => '查看退款進度',

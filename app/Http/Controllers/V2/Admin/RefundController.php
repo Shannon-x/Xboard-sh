@@ -81,6 +81,12 @@ class RefundController extends Controller
         return $this->act($request, fn (RefundService $s, RefundRequest $r, RefundOperator $op) => $s->reject($r, $op, (string) $request->input('code'), $request->input('text')));
     }
 
+    /** 撤回拒绝：把误拒的退款单放回待处理（账户重新冻结）。只有后台有这个入口，群里没有 */
+    public function reopen(Request $request)
+    {
+        return $this->act($request, fn (RefundService $s, RefundRequest $r, RefundOperator $op) => $s->reopen($r, $op));
+    }
+
     /** 退款规则 + 机器人设置（不含密钥本身），以及拒绝理由的可选项 */
     public function config()
     {

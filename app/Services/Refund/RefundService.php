@@ -27,6 +27,7 @@ use Illuminate\Support\Facades\Log;
  *   完成   refunded     只能在撤销通道关闭之后：订单改为已取消、余额抵扣部分退回余额、佣金作废或扣回
  *   拒绝   rejected     账户照 freeze_snapshot 恢复
  *   撤销   cancelled    用户自己撤销（只能在冷静期内、且还没被认领），账户照 freeze_snapshot 恢复
+ *   撤回拒绝 pending    管理员纠正误拒：账户重新冻结，退款单回到拒绝前所在的那一步
  *
  * 「撤销」和「退款」互斥是这里最要紧的一条：支付商看到订单号就可能去退款，所以订单号只在撤销通道
  * 关闭之后才给出去，「确认已退款」也只在关闭之后才接受。否则钱退了、用户撤销又把套餐拿回去，是纯损失。
@@ -320,6 +321,113 @@ final class RefundService
             });
         }
         return $count;
+    }
+
+    /**
+     * 撤回拒绝：纠正误拒，只有管理员能做，只有后台有入口。账户像申请时那样重新冻结，
+     * 退款单回到拒绝前所在的那一步：
+     *
+     *   - 拒绝前已经交给群（订单号支付商已经拿到，甚至可能已经退了）：回来仍是锁定的，用户不能撤销。
+     *     这一条不能松：否则支付商退了钱、用户再撤销把套餐拿回去，正是要堵的那种纯损失。
+     *   - 拒绝时还在冷静期：locked_at / cancel_until 原样不动。冷静期还没过完的，用户在原来的截止时间前
+     *     照旧可以撤销；已经过完的，下一轮 sync 的 lockDue 会把它交给群。
+     *
+     * 群里那张卡片如果已经改成了「已撤回 · 不用退款」，就让它停在那儿，另发一张新的：
+     * 悄悄把一条旧消息改回「待处理」群里没人会注意到。新卡片带 reissued 标记，机器人会注明以它为准。
+     * 拒绝还没来得及同步到群里就撤回的（卡片一直是待处理的样子），接着用原来那张。
+     *
+     * 没有这一步的话误拒是死路：这张订单不能再申请，直接去支付后台手动退款又会被退款回查
+     * 当成绕过系统的退款而封号（被拒绝的退款单不算官方退款）。
+     *
+     * 拒绝之后账户或订单又变过（订单不再是已完成、之后又下了单、账户被封、有另一笔退款在处理，
+     * 或者拒绝时套餐本来就没能恢复）就不能撤回：这时原来的金额和快照已经对不上，只能人工处理。
+     * 不看申请时间窗和流量上限：那是给用户申请设的，纠错不该被它卡住。
+     */
+    public function reopen(RefundRequest $refund, RefundOperator $operator): RefundRequest
+    {
+        if (!$operator->isAdmin) {
+            throw new RefundException('forbidden', '只有管理员可以撤回拒绝');
+        }
+
+        $refund = DB::transaction(function () use ($refund, $operator) {
+            $locked = $this->lock($refund);
+            if ($locked->status !== RefundRequest::STATUS_REJECTED) {
+                throw RefundException::conflict($locked->isOpen() ? '这笔退款已经回到处理中了' : '只有被拒绝的退款单可以撤回');
+            }
+            $meta = (array) ($locked->meta ?? []);
+            if (in_array('restore_skipped', (array) ($meta['warnings'] ?? []), true)) {
+                throw new RefundException('invalid', '拒绝时套餐没有自动恢复，这张退款单不能撤回，请人工处理');
+            }
+            $user = User::lockForUpdate()->find($locked->user_id);
+            $order = Order::lockForUpdate()->find($locked->order_id);
+            $state = $order ? OrderOpenState::find($order->id) : null;
+            if (!$user || !$order || !$state || !is_array($state->before)) {
+                throw new RefundException('invalid', '订单或它的开通记录已经不在了，不能撤回');
+            }
+            if ((int) $order->status !== Order::STATUS_COMPLETED) {
+                throw new RefundException('invalid', '这张订单已经不是「已完成」状态，不能撤回');
+            }
+            if ($user->banned) {
+                throw new RefundException('invalid', '这个账户已被封禁，不能撤回');
+            }
+            if (RefundRequest::hasOpenFor((int) $user->id)) {
+                throw new RefundException('invalid', '这个用户有另一笔退款正在处理，不能撤回');
+            }
+            // 和申请时同一条规则：之后已生效的订单说明账户不再是这张订单开通后的样子；还没付的要先取消
+            $later = Order::where('user_id', $user->id)->where('id', '>', $order->id)
+                ->whereIn('status', [Order::STATUS_PENDING, Order::STATUS_PROCESSING, Order::STATUS_COMPLETED, Order::STATUS_DISCOUNTED])
+                ->pluck('status')->map(fn ($s) => (int) $s)->all();
+            if (array_diff($later, [Order::STATUS_PENDING]) !== []) {
+                throw new RefundException('invalid', '拒绝之后用户又有新订单生效，不能撤回');
+            }
+            if ($later !== []) {
+                throw new RefundException('invalid', '用户有一张还没付款的新订单，先取消它再撤回');
+            }
+
+            // 重新冻结：做法和申请时一样。拒绝后用户又用了一段时间，用量按现在的重新算
+            $used = RefundTraffic::usedSince($user, $state);
+            $frozen = OrderOpenRecorder::stateOf($user);
+            $restored = (array) $state->before;
+            $restored['d'] = (int) ($restored['d'] ?? 0) + $used;
+            $this->applyState($user, $restored);
+
+            $previous = (string) $locked->reject_reason;
+            $now = time();
+            $meta['reopened_at'] = $now;
+            unset($meta['reissued_at']);
+            if ($locked->locked_at !== null) {
+                // 已经交给过群：保持锁定，交接时间从现在重新算（卡片上的等待时长、催办都按这个时间）
+                $locked->locked_at = $now;
+                $shown = $locked->tg_message_id !== null && (int) $locked->card_synced_version >= (int) $locked->card_version;
+                if ($shown) {
+                    $locked->tg_chat_id = null;
+                    $locked->tg_message_id = null;
+                    $meta['reissued_at'] = $now;
+                }
+            }
+            $locked->meta = $meta;
+            $locked->status = RefundRequest::STATUS_PENDING;
+            $locked->freeze_snapshot = $frozen;
+            $locked->traffic_used = $used;
+            $locked->handler_user_id = null;
+            $locked->handler_tg_id = null;
+            $locked->handler_name = null;
+            $locked->claimed_at = null;
+            $locked->resolved_at = null;
+            $locked->reject_code = null;
+            $locked->reject_reason = null;
+            // 催办从头计：不然一张几天前的单一回到待处理就立刻在群里催
+            $locked->reminded_at = null;
+            $locked->remind_count = 0;
+            $locked->log('reopened', $operator->name, $previous !== '' ? '原拒绝理由：' . $previous : null);
+            $locked->touchCard();
+            $locked->save();
+            return $locked;
+        });
+
+        Log::info('[refund] 撤回拒绝', ['refund_no' => $refund->refund_no, 'trade_no' => $refund->trade_no, 'operator' => $operator->name]);
+        SendBillingMailJob::dispatchRefund($refund, SendBillingMailJob::REFUND_REQUESTED);
+        return $refund;
     }
 
     /** 机器人回报：这张卡片已经发到 / 更新到群里了 */

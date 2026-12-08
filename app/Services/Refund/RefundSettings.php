@@ -13,7 +13,7 @@ use App\Models\Order;
 final class RefundSettings
 {
     public const DEFAULT_WINDOW_HOURS = 48;
-    public const DEFAULT_TRAFFIC_LIMIT_MB = 1024;
+    public const DEFAULT_TRAFFIC_LIMIT_MB = 51200; // 50 GB
     public const DEFAULT_REMIND_HOURS = 6;
     /** 冷静期：用户提交后多少分钟内可以自己撤销，期间申请不发到群里。0 = 提交即发、不能撤销 */
     public const DEFAULT_CANCEL_MINUTES = 10;

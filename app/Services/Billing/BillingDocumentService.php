@@ -265,6 +265,8 @@ class BillingDocumentService
             RefundRequest::STATUS_REJECTED => 'rejected',
             default => 'requested',
         };
+        // 管理员撤回拒绝后重新受理的：邮件的标题和开头换一套说法（上一封是「未通过」），其余与「已收到申请」相同
+        $textStage = $stage === 'requested' && !empty(((array) ($refund->meta ?? []))['reopened_at']) ? 'reopened' : $stage;
         $total = max(0, (int) $refund->amount_total);
         $cash = max(0, (int) $refund->amount_cash);
         $balance = max(0, (int) $refund->amount_balance);
@@ -334,8 +336,8 @@ class BillingDocumentService
             // 最后一行写「已退款 / 待退款 / 未退款」：只有真退了才用强调色
             'amount_label' => __('billing.refund.field.' . ($refunded ? 'refunded' : ($open ? 'to_refund' : 'not_refunded'))),
             'notes' => $notes,
-            'headline' => __('billing.refund.headline_' . $stage),
-            'intro' => __('billing.refund.intro_' . $stage, [
+            'headline' => __('billing.refund.headline_' . $textStage),
+            'intro' => __('billing.refund.intro_' . $textStage, [
                 'trade_no' => (string) $refund->trade_no,
                 'amount' => $this->money($total),
                 'date' => $this->dateTime($resolvedAt ?: time()),
@@ -347,7 +349,7 @@ class BillingDocumentService
             'archive_note' => $stage !== 'rejected',
             'alternatives' => [],
         ];
-        $data['subject'] = __('billing.refund.subject_' . $stage, ['no' => $data['doc_no'], 'app' => $data['app_name']]);
+        $data['subject'] = __('billing.refund.subject_' . $textStage, ['no' => $data['doc_no'], 'app' => $data['app_name']]);
         $data['meta'] = array_values(array_filter([
             [__('billing.refund.field.refund_no'), $data['doc_no']],
             [__('billing.refund.field.trade_no'), $data['trade_no']],

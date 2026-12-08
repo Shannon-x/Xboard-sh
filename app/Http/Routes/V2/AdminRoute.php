@@ -256,6 +256,7 @@ class AdminRoute
                 $router->post('/release', [RefundController::class, 'release']);
                 $router->post('/complete', [RefundController::class, 'complete']);
                 $router->post('/reject', [RefundController::class, 'reject']);
+                $router->post('/reopen', [RefundController::class, 'reopen']);
                 $router->get('/config', [RefundController::class, 'config']);
                 $router->post('/config/save', [RefundController::class, 'saveConfig']);
                 $router->post('/config/token', [RefundController::class, 'rotateToken']);

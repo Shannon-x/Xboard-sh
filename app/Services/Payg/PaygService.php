@@ -6,6 +6,7 @@ use App\Exceptions\ApiException;
 use App\Jobs\SendBillingMailJob;
 use App\Models\Order;
 use App\Models\PaygLog;
+use App\Models\RefundRequest;
 use App\Models\Plan;
 use App\Models\StatUser;
 use App\Models\TrafficResetLog;
@@ -347,6 +348,11 @@ class PaygService
         }
         if (app(UserService::class)->isNotCompleteOrderByUserId($user->id)) {
             return ['status' => 'skipped', 'reason' => 'pending_order'];
+        }
+        // 退款处理期间不替用户花钱：退的若是一笔续充，冻结时钱包里减掉了这一笔，余额一低就会触发补充，
+        // 用户刚申请退款又被扣一笔余额，还会让这张退款单之后没法撤回拒绝
+        if (RefundRequest::hasOpenFor((int) $user->id)) {
+            return ['status' => 'skipped', 'reason' => 'refund_pending'];
         }
         $today = (int) Carbon::today()->timestamp;
         if (PaygLog::where('user_id', $user->id)->where('type', PaygLog::TYPE_AUTO_TOPUP)

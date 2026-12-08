@@ -8,6 +8,7 @@ use App\Models\BalanceLog;
 use App\Models\BillingDocument;
 use App\Models\Order;
 use App\Models\OrderOpenState;
+use App\Models\PaygLog;
 use App\Models\Payment;
 use App\Models\PaymentVerification;
 use App\Models\RefundQr;
@@ -16,6 +17,8 @@ use App\Models\RefundRequest;
 use App\Models\ServerGroup;
 use App\Models\User;
 use App\Services\OrderService;
+use App\Services\Payg\PaygConfig;
+use App\Services\Payg\PaygService;
 use App\Services\PaymentEnforcement;
 use App\Services\Refund\RefundEligibility;
 use App\Services\Refund\RefundOperator;
@@ -248,8 +251,10 @@ class SelfServiceRefundTest extends TestCase
             ->assertJsonPath('data.refund_enable', 1)
             ->assertJsonPath('data.refund_window_hours', 48)
             ->assertJsonPath('data.refund_traffic_limit_bytes', self::GB)
+            ->assertJsonPath('data.refund_traffic_percent', 10)
             ->assertJsonPath('data.refund_max_per_user', 1)
-            ->assertJsonPath('data.refund_order_types', [1]);
+            ->assertJsonPath('data.refund_order_types', [1])
+            ->assertJsonPath('data.refund_payg', 1);
 
         // 关掉之后只剩开关：前台不再宣传，也拿不到条件数字
         admin_setting(['refund_enable' => 0]);
@@ -1182,6 +1187,209 @@ class SelfServiceRefundTest extends TestCase
     }
 
     // ───────────────────────── 后台 ─────────────────────────
+
+    // ───────────────────────── 流量上限：按所购流量的比例，有封顶 ─────────────────────────
+
+    public function test_traffic_limit_is_a_share_of_what_the_order_bought_and_is_capped(): void
+    {
+        admin_setting(['refund_traffic_limit_mb' => 51200, 'refund_traffic_percent' => 10]);
+        $limitFor = function (int $gb, array $snapshot = []) {
+            $plan = Plan::create([
+                'name' => "{$gb}G", 'group_id' => $this->plan->group_id, 'show' => true, 'sell' => true, 'renew' => true,
+                'transfer_enable' => $gb, 'reset_traffic_method' => 1, 'prices' => ['monthly' => 5],
+            ]);
+            $user = $this->user();
+            $order = $this->paidOrder($user, ['plan_id' => $plan->id, 'total_amount' => 500] + ($snapshot ? ['plan_snapshot' => $snapshot] : []));
+            return RefundEligibility::check($user->fresh(), $order->fresh());
+        };
+
+        // 50G 套餐只能用 5G，100G 用 10G，420G 用 42G；550G 以上一律 50G
+        $this->assertSame(5 * self::GB, $limitFor(50)['traffic_limit']);
+        $this->assertSame(10 * self::GB, $limitFor(100)['traffic_limit']);
+        $this->assertSame((int) (420 * self::GB / 10), $limitFor(420)['traffic_limit']);
+        $this->assertSame(50 * self::GB, $limitFor(550)['traffic_limit']);
+        $this->assertSame(50 * self::GB, $limitFor(2000)['traffic_limit']);
+
+        // 用量：正好到上限还能退，多一个字节就不行
+        $plan = Plan::create([
+            'name' => '体验版', 'group_id' => $this->plan->group_id, 'show' => true, 'sell' => true, 'renew' => true,
+            'transfer_enable' => 50, 'reset_traffic_method' => 1, 'prices' => ['monthly' => 5],
+        ]);
+        $user = $this->user();
+        $order = $this->paidOrder($user, ['plan_id' => $plan->id, 'total_amount' => 500]);
+        $user->update(['d' => (int) $user->fresh()->d + 5 * self::GB]);
+        $this->assertTrue(RefundEligibility::check($user->fresh(), $order->fresh())['eligible']);
+        $user->update(['d' => (int) $user->fresh()->d + 1]);
+        $check = RefundEligibility::check($user->fresh(), $order->fresh());
+        $this->assertSame('traffic_exceeded', $check['reason']);
+        $this->assertSame(5 * self::GB, $check['traffic_limit']);
+
+        // 比例和封顶都是后台设置，改了立刻生效；比例为 0 时一律用封顶
+        admin_setting(['refund_traffic_percent' => 20]);
+        $this->assertSame(10 * self::GB, RefundEligibility::check($user->fresh(), $order->fresh())['traffic_limit']);
+        admin_setting(['refund_traffic_percent' => 0]);
+        $this->assertSame(50 * self::GB, RefundEligibility::check($user->fresh(), $order->fresh())['traffic_limit']);
+        admin_setting(['refund_traffic_percent' => 10, 'refund_traffic_limit_mb' => 3072]);
+        $this->assertSame(3 * self::GB, RefundEligibility::check($user->fresh(), $order->fresh())['traffic_limit'], '封顶比比例小时用封顶');
+        admin_setting(['refund_traffic_limit_mb' => 51200]);
+
+        // 自选流量的套餐按下单时选的规格算，不看套餐默认值
+        $custom = $limitFor(100, ['name' => '自选', 'group_id' => $this->plan->group_id, 'reset_traffic_method' => 1,
+            'options' => ['transfer_enable' => 300, 'device_limit' => 2, 'speed_limit' => null]]);
+        $this->assertSame(30 * self::GB, $custom['traffic_limit']);
+
+        // 申请时把这张订单的上限记进退款单
+        $user->update(['d' => (int) $user->fresh()->d - 1]);
+        $refund = (new RefundService())->request($user->fresh(), $order->fresh(), qr: $this->qr());
+        $this->assertSame(5 * self::GB, (int) $refund->traffic_limit);
+    }
+
+    // ───────────────────────── 按量充值 ─────────────────────────
+
+    /** ¥15 / 100 GB 起充，按 GB 加量（与 PaygWalletTest 同一个按量套餐） */
+    private function paygPlan(): Plan
+    {
+        $plan = Plan::create([
+            'name' => '上网按量', 'capacity_limit' => null, 'group_id' => $this->plan->group_id,
+            'show' => true, 'sell' => true, 'renew' => true,
+            'transfer_enable' => 100, 'device_limit' => 3, 'speed_limit' => null,
+            'reset_traffic_method' => Plan::RESET_TRAFFIC_NEVER,
+            'prices' => ['onetime' => 15],
+            'customization' => [
+                'transfer_enable' => ['mode' => 'range', 'max' => 10000, 'step' => 1, 'price_per_step' => 15],
+                'device_limit' => ['mode' => 'fixed'], 'speed_limit' => ['mode' => 'fixed'],
+            ],
+        ]);
+        config(['v2board.payg_plan_ids' => [$plan->id]]);
+        return $plan;
+    }
+
+    private function topUp(User $user, Plan $plan, int $gb): Order
+    {
+        $order = OrderService::createFromRequest($user->fresh(), $plan, 'onetime', null,
+            ['transfer_enable' => $gb, 'device_limit' => 3, 'speed_limit' => null]);
+        $order->status = Order::STATUS_PROCESSING;
+        $order->paid_at = time();
+        $order->payment_id = $this->payment->id;
+        $order->callback_no = 'GW' . Str::random(12);
+        $order->save();
+        (new OrderService($order))->open();
+        return $order->fresh();
+    }
+
+    public function test_payg_first_top_up_is_refundable_against_what_it_bought_and_closes_the_wallet(): void
+    {
+        admin_setting(['refund_traffic_limit_mb' => 51200, 'refund_traffic_percent' => 10]);
+        $plan = $this->paygPlan();
+        $user = $this->user();
+        $order = $this->topUp($user, $plan, 100);
+        $this->assertSame(Order::TYPE_NEW_PURCHASE, (int) $order->type);
+        $this->assertSame((100 + 10) * self::GB, (int) $user->fresh()->transfer_enable, '100 GB + 首充 10 GB');
+
+        // 上限按这一笔买的 100 GB 算，首充送的 10 GB 不算：10 GB
+        $check = RefundEligibility::check($user->fresh(), $order->fresh());
+        $this->assertTrue($check['eligible']);
+        $this->assertSame(10 * self::GB, $check['traffic_limit']);
+        $this->assertSame(1500, $check['amount_cash']);
+        User::where('id', $user->id)->update(['d' => 10 * self::GB + 1]);
+        $this->assertSame('traffic_exceeded', RefundEligibility::check($user->fresh(), $order->fresh())['reason']);
+        User::where('id', $user->id)->update(['d' => 3 * self::GB]);
+
+        // 首充退掉：钱包关掉，回到没买过的样子（和普通新购一样照快照恢复），用掉的记进已用
+        $refund = (new RefundService())->request($user->fresh(), $order->fresh(), qr: $this->qr());
+        $user->refresh();
+        $this->assertNull($user->plan_id);
+        $this->assertSame(0, (int) $user->transfer_enable);
+        $this->assertSame(3 * self::GB, (int) $user->u + (int) $user->d);
+        $this->assertArrayNotHasKey('payg_granted', (array) $refund->meta);
+    }
+
+    public function test_payg_repeat_top_up_refund_takes_only_that_top_up_out_of_the_wallet(): void
+    {
+        admin_setting(['refund_traffic_limit_mb' => 51200, 'refund_traffic_percent' => 10]);
+        $plan = $this->paygPlan();
+        $user = $this->user(['balance' => 10000, 'payg_auto_topup' => 1]);
+        $first = $this->topUp($user, $plan, 100);
+        // 首充之后用了 30 GB；首充那一单过了 48 小时，不能再退
+        Order::where('id', $first->id)->update(['paid_at' => time() - 49 * 3600]);
+        User::where('id', $user->id)->update(['d' => 30 * self::GB]);
+
+        // 续充 200 GB（¥30）：续费单，「订单类型」只开了新购也能退；上限按这一笔 200 GB 算 = 20 GB
+        $topUp = $this->topUp($user, $plan, 200);
+        $this->assertSame(Order::TYPE_RENEWAL, (int) $topUp->type);
+        $this->assertSame([1], RefundSettings::fromSettings()->orderTypes);
+        $user->refresh();
+        $wallet = (int) $user->transfer_enable;
+        $this->assertSame((110 + 200) * self::GB, $wallet);
+        $check = RefundEligibility::check($user, $topUp->fresh());
+        $this->assertTrue($check['eligible']);
+        $this->assertSame(20 * self::GB, $check['traffic_limit']);
+
+        // 买了 1000 GB 的大额续充：上限封顶 50 GB
+        $big = $this->user();
+        $this->topUp($big, $plan, 100);
+        $bigTopUp = $this->topUp($big, $plan, 1000);
+        $this->assertSame(50 * self::GB, RefundEligibility::check($big->fresh(), $bigTopUp->fresh())['traffic_limit']);
+
+        // 续充后又用了 5 GB，申请退款：钱包里只减掉这一笔 200 GB，已用量不动 ——
+        // 这 5 GB 从原来的余额（110 − 30 = 80 GB）里扣，剩 75 GB，不会被白用
+        User::where('id', $user->id)->update(['d' => 35 * self::GB]);
+        $service = new RefundService();
+        $refund = $service->request($user->fresh(), $topUp->fresh(), qr: $this->qr());
+        $user->refresh();
+        $this->assertSame(200 * self::GB, (int) $refund->meta['payg_granted']);
+        $this->assertSame($plan->id, (int) $user->plan_id, '钱包照常能用');
+        $this->assertSame(110 * self::GB, (int) $user->transfer_enable);
+        $this->assertSame(35 * self::GB, (int) $user->u + (int) $user->d);
+        $this->assertSame(75 * self::GB, (int) $user->transfer_enable - (int) $user->u - (int) $user->d);
+
+        // 处理期间不自动补充（余额低也不替用户花钱）
+        User::where('id', $user->id)->update(['d' => 109 * self::GB]);
+        $this->assertSame('refund_pending', app(PaygService::class)->attemptAutoTopup($user->fresh())['reason'] ?? null);
+
+        // 拒绝：把这一笔加回去，冻结期间用掉的照常算（不会被快照抹掉）
+        $refund = $service->reject($refund, RefundOperator::fromAdmin($this->staff()), 'abuse');
+        $user->refresh();
+        $this->assertSame($wallet, (int) $user->transfer_enable);
+        $this->assertSame(109 * self::GB, (int) $user->u + (int) $user->d);
+
+        // 撤回拒绝：重新减掉；确认已退款后订单作废，钱包停在减掉之后的样子
+        $refund = $service->reopen($refund, RefundOperator::fromAdmin($this->staff()));
+        $this->assertSame(110 * self::GB, (int) $user->fresh()->transfer_enable);
+        $refund = $service->claim($refund, RefundOperator::fromAdmin($this->staff()));
+        $refund = $service->complete($refund, RefundOperator::fromAdmin($this->staff()));
+        $this->assertSame(RefundRequest::STATUS_REFUNDED, $refund->status);
+        $this->assertSame(Order::STATUS_CANCELLED, (int) $topUp->fresh()->status);
+        $user->refresh();
+        $this->assertSame(110 * self::GB, (int) $user->transfer_enable);
+        $this->assertSame(109 * self::GB, (int) $user->u + (int) $user->d);
+        $this->assertSame($plan->id, (int) $user->plan_id);
+    }
+
+    public function test_payg_top_up_bonuses_go_with_the_refunded_top_up(): void
+    {
+        admin_setting(['refund_traffic_limit_mb' => 51200, 'refund_traffic_percent' => 10]);
+        $plan = $this->paygPlan();
+        $user = $this->user();
+        $this->topUp($user, $plan, 100);
+        // ¥105（700 GB）过了 ¥100 档：送 ¥10 的流量；退款时连赠送一起减掉，上限只按买的 700 GB 算（封顶 50 GB）
+        $order = $this->topUp($user, $plan, 700);
+        $bonus = PaygConfig::bytesFor(15, 1000);
+        $log = PaygLog::where('order_id', $order->id)->sole();
+        $this->assertSame($bonus, (int) $log->bonus_bytes);
+        $before = (int) $user->fresh()->transfer_enable;
+        $refund = (new RefundService())->request($user->fresh(), $order->fresh(), qr: $this->qr());
+        $this->assertSame(700 * self::GB + $bonus, (int) $refund->meta['payg_granted']);
+        $this->assertSame($before - 700 * self::GB - $bonus, (int) $user->fresh()->transfer_enable);
+        $this->assertSame(50 * self::GB, (int) $refund->traffic_limit);
+
+        // 从包月换到按量的那一单是套餐变更，不退
+        $switch = $this->user();
+        $this->paidOrder($switch);
+        $change = $this->topUp($switch, $plan, 100);
+        $this->assertSame(Order::TYPE_UPGRADE, (int) $change->type);
+        $this->assertSame('type_unsupported', RefundEligibility::check($switch->fresh(), $change->fresh())['reason']);
+    }
 
     public function test_admin_panel_lists_handles_and_configures_refunds(): void
     {

@@ -76,9 +76,9 @@
 
 `RefundEligibility::check()`，全部满足才能申请：
 
-- 功能已打开；订单是已完成的**新购**（可在设置里把续费也放开）。套餐变更、流量重置、流量加购、按量套餐、后台手工开通的订单不支持自助退款；
+- 功能已打开；订单是已完成的**新购**（可在设置里把续费也放开），或者**按量充值**（首充、续充都可以，不受订单类型设置限制）。套餐变更（包括从包月换到按量的那一单）、流量重置、流量加购、后台手工开通的订单不支持自助退款；
 - 实付金额大于 0，且在付款后 `refund_window_hours` 小时内；
-- 付款之后的已用流量不超过 `refund_traffic_limit_mb`；
+- 付款之后的已用流量不超过这张订单的流量上限：**这张订单买的流量 × `refund_traffic_percent`%，最多 `refund_traffic_limit_mb`**。默认 10%、封顶 50 GB：50 GB 的套餐可用 5 GB，100 GB 可用 10 GB，550 GB 以上一律 50 GB。买的流量看下单时的规格快照（自选流量按选的算），按量充值看这一笔买的 GB（`v2_payg_log.bytes`，档位赠送和首充赠送不算）。比例设 0、或者算不出买了多少（不限量、套餐已删）时用封顶；
 - 账户没被封禁；没有另一笔处理中的退款；已退款次数没到 `refund_max_per_user`；
 - 这张订单之后没有别的订单（未支付的要先取消，已生效的不能退）；
 - 这笔付款在网关核验里没有异常。
@@ -86,6 +86,8 @@
 **用量怎么算**：订单开通时记下那一刻的 `u + d`（`v2_order_open_state.traffic_baseline`）和最新一条流量重置记录的 id；之后的用量 = 现在的 `u + d` − 基线，开通后发生过的重置把重置前的量加回来。与用户在面板里看到的已用流量同口径（含节点倍率）。
 
 **账户怎么恢复**：同一张表还存了开通前的用户状态（套餐、到期日、额度、已用、重置日…）。申请时照它恢复（付款后用掉的流量记到已用里），同时把申请前的状态存进退款单的 `freeze_snapshot`；拒绝 / 撤销时照 `freeze_snapshot` 恢复。
+
+**按量钱包的续充**不照快照恢复：钱包是一个账本，冻结期间还在用，照快照恢复会把这段用量抹掉，期间扣过的月度保底也会被冲回去。申请时只从 `transfer_enable` 里减掉这一笔叠加进去的流量（买的 + 档位赠送 + 首充赠送），记在退款单 `meta.payg_granted`，已用量不动，所以这期间用掉的流量从原来的余额里扣；拒绝 / 撤销时原数加回，撤回拒绝时再减一次。首充（开新钱包那一单）和普通新购一样照快照恢复。退款处理期间不做自动补充。
 
 ## 设置
 
@@ -95,7 +97,8 @@
 |---|---|---|
 | `refund_enable` | 0 | 总开关 |
 | `refund_window_hours` | 48 | 付款后多少小时内可申请 |
-| `refund_traffic_limit_mb` | 51200 | 已用流量上限（MB），默认 50 GB；0 表示一点没用才能退 |
+| `refund_traffic_percent` | 10 | 流量上限占这张订单所购流量的百分比；0 表示不按比例，一律用封顶 |
+| `refund_traffic_limit_mb` | 51200 | 流量上限的封顶（MB），默认 50 GB；0 表示一点没用才能退 |
 | `refund_order_types` | `[1]` | 1 新购、2 续费 |
 | `refund_max_per_user` | 1 | 每个用户最多成功退款几次，0 不限 |
 | `refund_fee_refundable` | 1 | 支付手续费是否一并退 |
@@ -118,7 +121,7 @@
 
 失败时 `data.reason` 是原因代码（`window_passed`、`traffic_exceeded`、`in_progress`、`state_conflict`、`cancel_locked`、`qr_required`、`qr_invalid` …），前端按代码显示自己语言的文案。
 
-公共配置（`GET /api/v1/guest/comm/config`）在功能打开时带 `refund_enable`、`refund_window_hours`、`refund_traffic_limit_bytes`、`refund_max_per_user`、`refund_order_types`，前台据此显示「N 小时内符合条件全额退款」的宣传和条款；关着的时候只有 `refund_enable: 0`。
+公共配置（`GET /api/v1/guest/comm/config`）在功能打开时带 `refund_enable`、`refund_window_hours`、`refund_traffic_percent`、`refund_traffic_limit_bytes`（封顶）、`refund_max_per_user`、`refund_order_types`、`refund_payg`（按量充值也能退），前台据此显示「N 小时内符合条件全额退款」的宣传和条款；关着的时候只有 `refund_enable: 0`。
 
 后台（`/api/v2/{secure_path}/refund/*`）：`fetch`、`stats`、`detail`、`qr`（收款码的 data URL，按需取；列表和详情里只有 `has_qr`、`api_trade_no`）、`claim`、`release`、`complete`、`reject`、`reopen`、`config`、`config/save`、`config/token`。列表和详情带 `can_cancel`、`cancel_until`、`locked_at`、`goes_to_group`、`in_group`；`can_cancel` 为真时 `complete` 返回 `claim_first`。
 

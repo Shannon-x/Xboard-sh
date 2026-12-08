@@ -22,7 +22,9 @@ use Illuminate\Support\Facades\Log;
  * 自助退款的状态流转。所有改动都在事务里先锁行再判断状态：两个人同时点、同一个按钮点两次，
  * 只有第一次生效，后来的拿到 state_conflict。
  *
- *   申请   pending      账户恢复到这张订单开通前（套餐停用、用量冻结），申请前的状态存进 freeze_snapshot
+ *   申请   pending      账户恢复到这张订单开通前（套餐停用、用量冻结），申请前的状态存进 freeze_snapshot；
+ *                       按量钱包的续充只从钱包里减掉这一笔（meta.payg_granted），钱包照常能用
+
  *   交群   pending      冷静期（refund_cancel_minutes）过后卡片发到支付商所在的群；从这一刻起用户不能再撤销
  *   认领   processing   记处理人；冷静期内认领同样立刻关闭用户的撤销
  *   释放   pending      认领人放弃，交给别人（撤销通道不会重新打开）
@@ -66,12 +68,8 @@ final class RefundService
                 throw new RefundException('qr_required', '请上传您的支付宝或微信收款码');
             }
             $state = OrderOpenState::find($lockedOrder->id);
-
-            // 冻结：账户回到这张订单开通前；开通之后用掉的流量记到恢复后的已用里（旧周期还在的话照常计）
-            $frozen = OrderOpenRecorder::stateOf($lockedUser);
-            $restored = (array) $state->before;
-            $restored['d'] = (int) ($restored['d'] ?? 0) + (int) $check['traffic_used'];
-            $this->applyState($lockedUser, $restored);
+            $meta = [];
+            $frozen = $this->freeze($lockedUser, $lockedOrder, $state, (int) $check['traffic_used'], $meta);
 
             $now = time();
             $refund = new RefundRequest([
@@ -98,6 +96,7 @@ final class RefundService
                 'reason' => $reason,
                 'reason_text' => $reasonText !== '' ? $reasonText : null,
                 'freeze_snapshot' => $frozen,
+                'meta' => $meta !== [] ? $meta : null,
                 // 冷静期：到点前不发群、用户可撤销。设为 0 分钟就是提交即发、不能撤销
                 'cancel_until' => $now + $settings->cancelMinutes * 60,
                 'locked_at' => $settings->cancelMinutes === 0 ? $now : null,
@@ -401,10 +400,7 @@ final class RefundService
 
             // 重新冻结：做法和申请时一样。拒绝后用户又用了一段时间，用量按现在的重新算
             $used = RefundTraffic::usedSince($user, $state);
-            $frozen = OrderOpenRecorder::stateOf($user);
-            $restored = (array) $state->before;
-            $restored['d'] = (int) ($restored['d'] ?? 0) + $used;
-            $this->applyState($user, $restored);
+            $frozen = $this->freeze($user, $order, $state, $used, $meta);
 
             $previous = (string) $locked->reject_reason;
             $now = time();
@@ -482,6 +478,30 @@ final class RefundService
     }
 
     /**
+     * 冻结账户，返回冻结前的状态（存进 freeze_snapshot，拒绝 / 撤销时照它恢复）。
+     *
+     * 一般的订单：账户回到这张订单开通前；开通之后用掉的流量记到恢复后的已用里（旧周期还在的话照常计）。
+     * 按量钱包的续充：只从钱包里减掉这一笔叠加进去的流量，已用量不动（期间用掉的从原余额扣），
+     * 减了多少记在 meta.payg_granted，恢复时原数加回。
+     */
+    private function freeze(User $user, Order $order, OrderOpenState $state, int $used, array &$meta): array
+    {
+        $frozen = OrderOpenRecorder::stateOf($user);
+        $granted = RefundTraffic::stackedGrant($order);
+        if ($granted !== null) {
+            $user->transfer_enable = (int) $user->transfer_enable - $granted;
+            $user->save();
+            $meta['payg_granted'] = $granted;
+            return $frozen;
+        }
+        unset($meta['payg_granted']);
+        $restored = (array) $state->before;
+        $restored['d'] = (int) ($restored['d'] ?? 0) + $used;
+        $this->applyState($user, $restored);
+        return $frozen;
+    }
+
+    /**
      * 解冻：把账户恢复到申请前。申请之后用户又有新订单生效（处理期间本不该发生，后台手工开单除外）时
      * 不能恢复，否则会冲掉那一单；记进 meta 让工作人员在卡片上看到。
      */
@@ -490,6 +510,13 @@ final class RefundService
         $user = User::lockForUpdate()->find($refund->user_id);
         $snapshot = $refund->freeze_snapshot;
         $meta = (array) ($refund->meta ?? []);
+        if ($user && isset($meta['payg_granted'])) {
+            // 按量钱包续充：冻结时只减了这一笔，加回来就是原样；冻结期间的用量照常留着。
+            // 加减可以交换，之后又有新订单（比如自动补充）也不影响
+            $user->transfer_enable = (int) $user->transfer_enable + (int) $meta['payg_granted'];
+            $user->save();
+            return;
+        }
         if (!$user || !is_array($snapshot)) {
             $meta['warnings'][] = 'restore_skipped';
             $refund->meta = $meta;

@@ -19,7 +19,7 @@ use App\Services\Payg\PaygConfig;
  *   already_refunded    这张订单已经退过款
  *   rejected            这张订单的退款申请被拒绝过，不能再申请
  *   not_completed       订单不是已完成（未付 / 已取消 / 已被套餐变更折抵）
- *   type_unsupported    订单类型不支持自助退款（套餐变更、流量包、按量钱包…）
+ *   type_unsupported    订单类型不支持自助退款（套餐变更、流量重置、流量加购…）
  *   manual_order        后台人工补单 / 没有付款记录
  *   free_order          实付为 0
  *   window_passed       超过了可申请的时间
@@ -30,7 +30,10 @@ use App\Services\Payg\PaygConfig;
  *   pending_order       之后还有未支付的订单，先取消它
  *   superseded          之后又有新的订单生效，账户已不是这张订单开通后的样子
  *   payment_abnormal    这笔付款在网关核验里有异常
- *   traffic_exceeded    付款后已用流量超过阈值
+ *   traffic_exceeded    付款后已用流量超过上限（这张订单买的流量 × 比例，有封顶，见 RefundSettings::trafficLimitFor）
+ *
+ * 按量充值（按量钱包的首充、续充）也可以退，不受「订单类型」设置限制：上限按这一笔买的流量算（赠送不算）；
+ * 续充退款只从钱包里减掉这一笔，期间用掉的流量从原余额扣（见 RefundTraffic::stackedGrant）。
  */
 final class RefundEligibility
 {
@@ -50,7 +53,7 @@ final class RefundEligibility
             'window_hours' => $settings->windowHours,
             'deadline_at' => $paidAt > 0 ? $paidAt + $settings->windowSeconds() : null,
             'traffic_used' => null,
-            'traffic_limit' => $settings->trafficLimitBytes(),
+            'traffic_limit' => $settings->trafficLimitFor(RefundTraffic::purchasedBytes($order)),
         ] + $amounts;
         $deny = static fn (string $reason): array => ['reason' => $reason] + $result;
 
@@ -122,7 +125,7 @@ final class RefundEligibility
 
         $used = RefundTraffic::usedSince($user, $state);
         $result['traffic_used'] = $used;
-        if ($used > $settings->trafficLimitBytes()) {
+        if ($used > $result['traffic_limit']) {
             return ['reason' => 'traffic_exceeded'] + $result;
         }
 
@@ -150,13 +153,14 @@ final class RefundEligibility
 
     private static function typeSupported(Order $order, RefundSettings $settings): bool
     {
-        if (!in_array((int) $order->type, $settings->orderTypes, true)) {
-            return false;
-        }
         if (in_array((string) $order->period, [Plan::PERIOD_RESET_TRAFFIC, Plan::PERIOD_TRAFFIC_TOPUP], true)) {
             return false;
         }
-        // 按量钱包：流量是按充值叠加的余额，不是周期套餐，退款口径完全不同
-        return !PaygConfig::fromSettings()->isPaygPlanId($order->plan_id);
+        // 按量钱包：首充（新购）和续充（续费）都能退，不看「订单类型」设置 —— 那是给周期套餐的续费准备的。
+        // 从包月换过来的那一单是套餐变更，牵涉折抵，不退
+        if (PaygConfig::fromSettings()->isPaygPlanId($order->plan_id)) {
+            return in_array((int) $order->type, [Order::TYPE_NEW_PURCHASE, Order::TYPE_RENEWAL], true);
+        }
+        return in_array((int) $order->type, $settings->orderTypes, true);
     }
 }

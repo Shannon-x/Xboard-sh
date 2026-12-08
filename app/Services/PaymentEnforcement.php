@@ -7,6 +7,7 @@ use App\Models\CommissionLog;
 use App\Models\Order;
 use App\Models\PaymentVerification;
 use App\Models\RechargeOrder;
+use App\Models\RefundRequest;
 use App\Models\User;
 use App\Support\AdminAlert;
 use App\Utils\Helper;
@@ -29,13 +30,26 @@ final class PaymentEnforcement
      *
      * @param string $reason 写进用户备注的原因，如「网关退款」「付款核验异常」
      * @param callable(PaymentVerification): void $mark 在同一事务里更新核验行（结论、时间等）
+     * @param bool $gatewayRefund 处置原因是「网关上这笔钱被退了」（退款回查 / 投诉 / 网关推送）。这时要先排除
+     *                            自助退款：那是工作人员按官方流程在网关退的，不是用户绕过我们
      * @return array{user: ?User, snapshot: array}|null 已处置过返回 null；用户已不存在时 snapshot=['user_missing' => true]
      */
-    public function enforce(PaymentVerification $row, string $reason, callable $mark): ?array
+    public function enforce(PaymentVerification $row, string $reason, callable $mark, bool $gatewayRefund = false): ?array
     {
-        return DB::transaction(function () use ($row, $reason, $mark) {
+        return DB::transaction(function () use ($row, $reason, $mark, $gatewayRefund) {
             $locked = PaymentVerification::lockForUpdate()->find($row->id);
             if (!$locked || $locked->refunded_at !== null || $locked->enforce_snapshot !== null) {
+                return null;
+            }
+            if ($gatewayRefund && self::isOfficialRefund($locked)) {
+                // 记为已退款并结束回查，但不留处置快照：日报、自动删号都只认 enforce_snapshot
+                $locked->refunded_at = time();
+                $locked->recheck_at = null;
+                $locked->recheck_stage = count(RefundWatchService::RECHECK_OFFSETS);
+                $locked->alerted_at = $locked->alerted_at ?? time();
+                $locked->last_error = '自助退款（官方流程），不处置';
+                $locked->save();
+                $row->setRawAttributes($locked->getAttributes(), true);
                 return null;
             }
             // 先处理佣金再封号：锁顺序与佣金结算（订单 → 邀请人）一致
@@ -74,7 +88,17 @@ final class PaymentEnforcement
         if ($row->subject_type !== PaymentVerification::SUBJECT_ORDER) {
             return null;
         }
-        $order = Order::lockForUpdate()->find($row->subject_id);
+        return $this->revokeOrderCommission((int) $row->subject_id);
+    }
+
+    /**
+     * 同上，按订单 id。自助退款完成时也走这里：钱退了，这张订单带来的佣金同样要收回。须在事务里调用。
+     *
+     * @return array{trade_no: string, status_before: int, amount: int, clawback: list<array{invite_user_id: int, amount: int, from_commission: int, from_balance: int, short: int}>}|null
+     */
+    public function revokeOrderCommission(int $orderId): ?array
+    {
+        $order = Order::lockForUpdate()->find($orderId);
         if (!$order || (int) $order->commission_status === self::COMMISSION_INVALID) {
             return null;
         }
@@ -127,6 +151,13 @@ final class PaymentEnforcement
             'from_commission' => $fromCommission, 'from_balance' => $fromBalance,
             'short' => $amount - $fromCommission - $fromBalance,
         ];
+    }
+
+    /** 这张单正在走或已走完自助退款：网关上出现的退款是工作人员按流程退的 */
+    private static function isOfficialRefund(PaymentVerification $row): bool
+    {
+        return $row->subject_type === PaymentVerification::SUBJECT_ORDER
+            && RefundRequest::isOfficialFor((int) $row->subject_id);
     }
 
     /** 订单 commission_status：2 已发放，3 无效（与后台订单管理一致） */

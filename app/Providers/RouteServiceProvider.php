@@ -176,6 +176,14 @@ class RouteServiceProvider extends ServiceProvider
             ];
         });
 
+        // 退款申请 / 撤销：每次都要锁账户并冻结或恢复套餐，一人同时只能有一笔，限流只防脚本来回刷
+        RateLimiter::for('refund-apply', function (Request $request) use ($byUserOrIp) {
+            return [
+                Limit::perMinute(4)->by($byUserOrIp($request, 'refund_apply')),
+                Limit::perMinute(20)->by('refund_apply_ip:' . $request->ip()),
+            ];
+        });
+
         RateLimiter::for('ticket-attachment-download', function (Request $request) {
             return Limit::perMinute(240)->by('ticket_attachment_download:ip:' . $request->ip());
         });

@@ -1,0 +1,162 @@
+<?php
+
+namespace App\Services\Refund;
+
+use App\Models\Order;
+use App\Models\OrderOpenState;
+use App\Models\PaymentVerification;
+use App\Models\Plan;
+use App\Models\RefundRequest;
+use App\Models\User;
+use App\Services\Payg\PaygConfig;
+
+/**
+ * 一张订单现在能不能自助退款，以及能退多少。用户端「申请退款」按钮、提交申请时的复核都用这一处。
+ *
+ * 结果里 eligible=false 时 reason 是给前端 / 机器人的代码（文案在各端自己的语言文件里）：
+ *   disabled            功能没开
+ *   in_progress         这张订单已有退款在处理
+ *   already_refunded    这张订单已经退过款
+ *   rejected            这张订单的退款申请被拒绝过，不能再申请
+ *   not_completed       订单不是已完成（未付 / 已取消 / 已被套餐变更折抵）
+ *   type_unsupported    订单类型不支持自助退款（套餐变更、流量包、按量钱包…）
+ *   manual_order        后台人工补单 / 没有付款记录
+ *   free_order          实付为 0
+ *   window_passed       超过了可申请的时间
+ *   account_restricted  账户被封禁
+ *   other_in_progress   该用户有另一笔退款在处理
+ *   quota_reached       已达到每位用户的退款次数上限
+ *   no_snapshot         订单没有开通快照（功能上线前开通的订单）
+ *   pending_order       之后还有未支付的订单，先取消它
+ *   superseded          之后又有新的订单生效，账户已不是这张订单开通后的样子
+ *   payment_abnormal    这笔付款在网关核验里有异常
+ *   traffic_exceeded    付款后已用流量超过阈值
+ */
+final class RefundEligibility
+{
+    /**
+     * @return array{eligible: bool, reason: ?string, window_hours: int, deadline_at: ?int,
+     *     traffic_used: ?int, traffic_limit: int, amount_total: int, amount_cash: int,
+     *     amount_handling: int, amount_balance: int}
+     */
+    public static function check(User $user, Order $order, ?RefundSettings $settings = null): array
+    {
+        $settings ??= RefundSettings::fromSettings();
+        $amounts = self::amounts($order, $settings);
+        $paidAt = (int) ($order->paid_at ?? 0);
+        $result = [
+            'eligible' => false,
+            'reason' => null,
+            'window_hours' => $settings->windowHours,
+            'deadline_at' => $paidAt > 0 ? $paidAt + $settings->windowSeconds() : null,
+            'traffic_used' => null,
+            'traffic_limit' => $settings->trafficLimitBytes(),
+        ] + $amounts;
+        $deny = static fn (string $reason): array => ['reason' => $reason] + $result;
+
+        if (!$settings->enabled) {
+            return $deny('disabled');
+        }
+
+        // 这张订单已有的退款单：处理中 / 已退款 / 被拒绝过的都不能再申请；用户自己撤销的可以重新申请
+        $existing = RefundRequest::where('order_id', $order->id)
+            ->whereIn('status', [...RefundRequest::OPEN, RefundRequest::STATUS_REFUNDED, RefundRequest::STATUS_REJECTED])
+            ->orderByDesc('id')
+            ->value('status');
+        if ($existing !== null) {
+            return $deny(match ($existing) {
+                RefundRequest::STATUS_REFUNDED => 'already_refunded',
+                RefundRequest::STATUS_REJECTED => 'rejected',
+                default => 'in_progress',
+            });
+        }
+
+        if ((int) $order->status !== Order::STATUS_COMPLETED) {
+            return $deny('not_completed');
+        }
+        if (!self::typeSupported($order, $settings)) {
+            return $deny('type_unsupported');
+        }
+        if ($paidAt <= 0 || (string) $order->callback_no === 'manual_operation') {
+            return $deny('manual_order');
+        }
+        if ($amounts['amount_total'] <= 0) {
+            return $deny('free_order');
+        }
+        if (time() > $paidAt + $settings->windowSeconds()) {
+            return $deny('window_passed');
+        }
+        if ($user->banned) {
+            return $deny('account_restricted');
+        }
+        if (RefundRequest::hasOpenFor((int) $user->id)) {
+            return $deny('other_in_progress');
+        }
+        if ($settings->maxPerUser > 0
+            && RefundRequest::where('user_id', $user->id)->where('status', RefundRequest::STATUS_REFUNDED)->count() >= $settings->maxPerUser) {
+            return $deny('quota_reached');
+        }
+
+        $state = OrderOpenState::find($order->id);
+        if (!$state || !is_array($state->before)) {
+            return $deny('no_snapshot');
+        }
+
+        // 之后的订单：还没付的要先取消（处理期间付了款会开通在已恢复的账户上）；已生效的说明账户已经
+        // 不是这张订单开通后的样子了，恢复快照会冲掉后面那一单
+        $later = Order::where('user_id', $user->id)->where('id', '>', $order->id)
+            ->whereIn('status', [Order::STATUS_PENDING, Order::STATUS_PROCESSING, Order::STATUS_COMPLETED, Order::STATUS_DISCOUNTED])
+            ->pluck('status')->map(fn ($s) => (int) $s)->all();
+        if (array_diff($later, [Order::STATUS_PENDING]) !== []) {
+            return $deny('superseded');
+        }
+        if ($later !== []) {
+            return $deny('pending_order');
+        }
+
+        $verification = PaymentVerification::where('subject_type', PaymentVerification::SUBJECT_ORDER)
+            ->where('subject_id', $order->id)->first(['verdict', 'refunded_at']);
+        if ($verification && ($verification->refunded_at !== null || in_array($verification->verdict, PaymentVerification::ANOMALIES, true))) {
+            return $deny('payment_abnormal');
+        }
+
+        $used = RefundTraffic::usedSince($user, $state);
+        $result['traffic_used'] = $used;
+        if ($used > $settings->trafficLimitBytes()) {
+            return ['reason' => 'traffic_exceeded'] + $result;
+        }
+
+        return ['eligible' => true] + $result;
+    }
+
+    /**
+     * 全额退款的构成：网关实付（手续费按设置决定退不退）原路退回，余额抵扣的部分退回余额。
+     * 优惠券 / 折扣没有付过钱，不涉及。
+     *
+     * @return array{amount_total: int, amount_cash: int, amount_handling: int, amount_balance: int}
+     */
+    public static function amounts(Order $order, RefundSettings $settings): array
+    {
+        $cash = max(0, (int) $order->total_amount);
+        $handling = $settings->feeRefundable && $cash > 0 ? max(0, (int) ($order->handling_amount ?? 0)) : 0;
+        $balance = max(0, (int) ($order->balance_amount ?? 0));
+        return [
+            'amount_total' => $cash + $handling + $balance,
+            'amount_cash' => $cash + $handling,
+            'amount_handling' => $handling,
+            'amount_balance' => $balance,
+        ];
+    }
+
+    private static function typeSupported(Order $order, RefundSettings $settings): bool
+    {
+        if (!in_array((int) $order->type, $settings->orderTypes, true)) {
+            return false;
+        }
+        if (in_array((string) $order->period, [Plan::PERIOD_RESET_TRAFFIC, Plan::PERIOD_TRAFFIC_TOPUP], true)) {
+            return false;
+        }
+        // 按量钱包：流量是按充值叠加的余额，不是周期套餐，退款口径完全不同
+        return !PaygConfig::fromSettings()->isPaygPlanId($order->plan_id);
+    }
+}

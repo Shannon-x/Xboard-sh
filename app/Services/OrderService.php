@@ -10,8 +10,10 @@ use App\Models\Coupon;
 use App\Models\BalanceLog;
 use App\Models\Order;
 use App\Models\Plan;
+use App\Models\RefundRequest;
 use App\Models\TrafficResetLog;
 use App\Models\User;
+use App\Services\Refund\OrderOpenRecorder;
 use App\Services\Billing\BillingDocumentService;
 use App\Services\EmailVerification;
 use App\Services\Commission\CommissionPolicy;
@@ -97,6 +99,10 @@ class OrderService
             if ($userService->isNotCompleteOrderByUserId($user->id)) {
                 throw new ApiException(__('You have an unpaid or pending order, please try again later or cancel it'));
             }
+            // 自助退款处理期间账户处于冻结（已恢复到那张订单开通前）：这时下的新单会被「拒绝退款 → 恢复套餐」冲掉
+            if (RefundRequest::hasOpenFor((int) $user->id)) {
+                throw new ApiException('您有一笔退款正在处理，处理完成或撤销申请后才能下新单');
+            }
             $plan = Plan::lockForUpdate()->findOrFail($plan->id);
             (new PlanService($plan))->validatePurchase($user, $period);
             $quote = app(PlanCustomizationService::class)->quote($plan, $period, $options, $user);
@@ -179,6 +185,8 @@ class OrderService
 
         $undeliverable = DB::transaction(function () use ($order, $plan) {
             $this->user = User::lockForUpdate()->find($order->user_id);
+            // 自助退款要用：开通前的用户状态，只有这一刻拿得到（见 OrderOpenRecorder）
+            $stateBeforeOpen = OrderOpenRecorder::wanted($order) ? OrderOpenRecorder::capture($this->user) : null;
             // 加购包要在任何副作用（checkAndReset、折抵标记）之前判断订阅还在不在：
             // 付款晚于到期 / 期间换了套餐 / 被封，这份流量已经没有可加的订阅，等多久都不会好。
             if ((string) $order->period === Plan::PERIOD_TRAFFIC_TOPUP) {
@@ -292,6 +300,7 @@ class OrderService
             if (!$order->save()) {
                 throw new \RuntimeException('订单信息保存失败');
             }
+            OrderOpenRecorder::store($order, $stateBeforeOpen, $this->user);
             return null;
         });
 

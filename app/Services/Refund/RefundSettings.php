@@ -1,0 +1,201 @@
+<?php
+
+namespace App\Services\Refund;
+
+use App\Models\Order;
+
+/**
+ * 自助退款的设置快照（全部存于 v2_settings，后台「退款」页和机器人 /settings 都改这里）。
+ *
+ * 功能默认关闭：流量阈值没想好之前合并上线不影响任何用户。只有这次更新部署之后开通的订单能自助退款
+ * （开通快照与开关无关、部署起就在记；更早的订单没有快照，见 OrderOpenRecorder）。
+ */
+final class RefundSettings
+{
+    public const DEFAULT_WINDOW_HOURS = 48;
+    public const DEFAULT_TRAFFIC_LIMIT_MB = 51200; // 50 GB
+    public const DEFAULT_REMIND_HOURS = 6;
+    /** 冷静期：用户提交后多少分钟内可以自己撤销，期间申请不发到群里。0 = 提交即发、不能撤销 */
+    public const DEFAULT_CANCEL_MINUTES = 10;
+    public const DEFAULT_POLL_SECONDS = 5;
+
+    /** 可以开放自助退款的订单类型：新购、续费。套餐变更 / 流量包牵涉折抵与叠加，不支持自助退款 */
+    public const ALLOWED_TYPES = [Order::TYPE_NEW_PURCHASE, Order::TYPE_RENEWAL];
+
+    /** 后台 / 机器人可以写的键 → 校验规则 */
+    public const RULES = [
+        'refund_enable' => 'nullable|boolean',
+        'refund_window_hours' => 'nullable|integer|min:1|max:720',
+        'refund_traffic_limit_mb' => 'nullable|integer|min:0|max:10485760',
+        'refund_order_types' => 'nullable|array',
+        'refund_order_types.*' => 'integer|in:1,2',
+        'refund_max_per_user' => 'nullable|integer|min:0|max:100',
+        'refund_fee_refundable' => 'nullable|boolean',
+        'refund_remind_hours' => 'nullable|integer|min:0|max:168',
+        'refund_cancel_minutes' => 'nullable|integer|min:0|max:1440',
+        'refund_operator_tg_ids' => 'nullable|string|max:500',
+        'refund_tg_chat_id' => 'nullable|string|max:32',
+        'refund_tg_thread_id' => 'nullable|integer|min:0',
+        'refund_bot_poll_seconds' => 'nullable|integer|min:2|max:300',
+    ];
+
+    /**
+     * @param list<int> $orderTypes
+     * @param list<int> $operatorTgIds
+     */
+    public function __construct(
+        public readonly bool $enabled,
+        public readonly int $windowHours,
+        public readonly int $trafficLimitMb,
+        public readonly array $orderTypes,
+        public readonly int $maxPerUser,
+        public readonly bool $feeRefundable,
+        public readonly int $remindHours,
+        public readonly int $cancelMinutes,
+        public readonly array $operatorTgIds,
+        public readonly ?int $chatId,
+        public readonly ?int $threadId,
+        public readonly int $pollSeconds,
+        public readonly bool $botTokenSet,
+    ) {
+    }
+
+    public static function fromSettings(): self
+    {
+        $types = admin_setting('refund_order_types', [Order::TYPE_NEW_PURCHASE]);
+        if (is_string($types)) {
+            $decoded = json_decode($types, true);
+            $types = is_array($decoded) ? $decoded : (preg_split('/[\s,]+/', $types) ?: []);
+        }
+        $types = array_values(array_unique(array_intersect(array_map('intval', (array) $types), self::ALLOWED_TYPES)));
+
+        $chat = trim((string) admin_setting('refund_tg_chat_id', ''));
+        $thread = (int) admin_setting('refund_tg_thread_id', 0);
+
+        return new self(
+            enabled: (bool) (int) admin_setting('refund_enable', 0),
+            windowHours: max(1, min(720, (int) admin_setting('refund_window_hours', self::DEFAULT_WINDOW_HOURS))),
+            trafficLimitMb: max(0, (int) admin_setting('refund_traffic_limit_mb', self::DEFAULT_TRAFFIC_LIMIT_MB)),
+            orderTypes: $types === [] ? [Order::TYPE_NEW_PURCHASE] : $types,
+            maxPerUser: max(0, (int) admin_setting('refund_max_per_user', 1)),
+            feeRefundable: (bool) (int) admin_setting('refund_fee_refundable', 1),
+            remindHours: max(0, min(168, (int) admin_setting('refund_remind_hours', self::DEFAULT_REMIND_HOURS))),
+            cancelMinutes: max(0, min(1440, (int) admin_setting('refund_cancel_minutes', self::DEFAULT_CANCEL_MINUTES))),
+            operatorTgIds: self::parseIds((string) admin_setting('refund_operator_tg_ids', '')),
+            chatId: preg_match('/^-?\d+$/', $chat) ? (int) $chat : null,
+            threadId: $thread > 0 ? $thread : null,
+            pollSeconds: max(2, min(300, (int) admin_setting('refund_bot_poll_seconds', self::DEFAULT_POLL_SECONDS))),
+            botTokenSet: self::botToken() !== '',
+        );
+    }
+
+    /** 机器人接口密钥：至少 32 位才算设置过，太短的一律当没设（整组接口 404） */
+    public static function botToken(): string
+    {
+        $token = trim((string) admin_setting('refund_bot_token', ''));
+        return strlen($token) >= 32 ? $token : '';
+    }
+
+    public function windowSeconds(): int
+    {
+        return $this->windowHours * 3600;
+    }
+
+    public function trafficLimitBytes(): int
+    {
+        return $this->trafficLimitMb * 1024 * 1024;
+    }
+
+    /** 给后台 / 机器人看的设置（不含密钥本身） */
+    public function toArray(): array
+    {
+        return [
+            'refund_enable' => $this->enabled,
+            'refund_window_hours' => $this->windowHours,
+            'refund_traffic_limit_mb' => $this->trafficLimitMb,
+            'refund_order_types' => $this->orderTypes,
+            'refund_max_per_user' => $this->maxPerUser,
+            'refund_fee_refundable' => $this->feeRefundable,
+            'refund_remind_hours' => $this->remindHours,
+            'refund_cancel_minutes' => $this->cancelMinutes,
+            'refund_operator_tg_ids' => implode(',', $this->operatorTgIds),
+            'refund_tg_chat_id' => $this->chatId === null ? '' : (string) $this->chatId,
+            'refund_tg_thread_id' => $this->threadId ?? 0,
+            'refund_bot_poll_seconds' => $this->pollSeconds,
+            'refund_bot_token_set' => $this->botTokenSet,
+        ];
+    }
+
+    /** 给用户端看的政策说明（订单页据此写「付款后 48 小时内、用量不超过 1 GB 可全额退款」） */
+    public function policy(): array
+    {
+        return [
+            'enabled' => $this->enabled,
+            'window_hours' => $this->windowHours,
+            'traffic_limit_bytes' => $this->trafficLimitBytes(),
+            'order_types' => $this->orderTypes,
+            'max_per_user' => $this->maxPerUser,
+            // 提交后多少分钟内可以自己撤销（0 = 提交后不能撤销），前端在确认框里要说清楚
+            'cancel_minutes' => $this->cancelMinutes,
+            'reasons' => \App\Models\RefundRequest::REASONS,
+        ];
+    }
+
+    /**
+     * 游客也能看到的那部分（公共配置接口）：只有对外承诺的条件，没有内部处理用的设置。
+     * 关着的时候只给开关，前台就不会宣传一个申请不了的退款。
+     */
+    public function toGuestArray(): array
+    {
+        if (!$this->enabled) {
+            return ['refund_enable' => 0];
+        }
+        return [
+            'refund_enable' => 1,
+            'refund_window_hours' => $this->windowHours,
+            'refund_traffic_limit_bytes' => $this->trafficLimitBytes(),
+            'refund_max_per_user' => $this->maxPerUser,
+            // 1 = 新购，2 = 续费
+            'refund_order_types' => $this->orderTypes,
+        ];
+    }
+
+    /**
+     * 保存一组已校验的设置（键必须在 RULES 里）。布尔与数组先规整成库里的样子。
+     *
+     * @param array<string, mixed> $data
+     */
+    public static function save(array $data): void
+    {
+        foreach ($data as $key => $value) {
+            if (!array_key_exists($key, self::RULES) || str_contains($key, '.') || $value === null) {
+                continue;
+            }
+            if (in_array($key, ['refund_enable', 'refund_fee_refundable'], true)) {
+                $value = $value ? 1 : 0;
+            } elseif ($key === 'refund_order_types') {
+                $value = array_values(array_unique(array_intersect(array_map('intval', (array) $value), self::ALLOWED_TYPES)));
+                if ($value === []) {
+                    $value = [Order::TYPE_NEW_PURCHASE];
+                }
+            } elseif ($key === 'refund_operator_tg_ids') {
+                $value = implode(',', self::parseIds((string) $value));
+            } elseif ($key === 'refund_tg_chat_id') {
+                $value = preg_match('/^-?\d+$/', trim((string) $value)) ? trim((string) $value) : '';
+            }
+            admin_setting([$key => $value]);
+        }
+    }
+
+    /** @return list<int> */
+    private static function parseIds(string $raw): array
+    {
+        $ids = [];
+        foreach (preg_split('/[\s,，;]+/u', $raw) ?: [] as $id) {
+            if (preg_match('/^\d{3,20}$/', $id)) {
+                $ids[(int) $id] = true;
+            }
+        }
+        return array_keys($ids);
+    }
+}

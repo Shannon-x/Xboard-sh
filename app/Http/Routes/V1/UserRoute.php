@@ -22,6 +22,7 @@ use App\Http\Controllers\V1\User\TelegramController;
 use App\Http\Controllers\V1\User\TicketAttachmentController;
 use App\Http\Controllers\V1\User\TicketController;
 use App\Http\Controllers\V1\User\UserController;
+use App\Http\Controllers\V1\User\RefundController;
 use App\Http\Controllers\V1\User\WithdrawController;
 use Illuminate\Contracts\Routing\Registrar;
 
@@ -100,6 +101,13 @@ class UserRoute
                 ->middleware('throttle:withdraw-apply');
             $router->post('/withdraw/cancel', [WithdrawController::class, 'cancel']);
             $router->post('/withdraw/saved/clear', [WithdrawController::class, 'clearSaved']);
+            // Refund：付款后限时自助退款（资格、申请、撤销、我的退款单）
+            $router->get('/refund/check', [RefundController::class, 'check']);
+            $router->get('/refund/fetch', [RefundController::class, 'fetch']);
+            $router->post('/refund/apply', [RefundController::class, 'apply'])
+                ->middleware('throttle:refund-apply');
+            $router->post('/refund/cancel', [RefundController::class, 'cancel'])
+                ->middleware('throttle:refund-apply');
             // Billing：收据 / 账单归档、余额流水、邮箱投递自测
             $router->get('/billing/documents', [BillingController::class, 'documents']);
             $router->get('/balance/log', [BillingController::class, 'balanceLog']);

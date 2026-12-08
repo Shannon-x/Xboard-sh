@@ -15,6 +15,51 @@ final class RefundQueue
     /** 一张单最多催办多少次（按 refund_remind_hours 的间隔），再往后只在统计里体现，不再刷群 */
     public const MAX_REMINDERS = 12;
 
+    /** 每日汇总最近一次发出的日期（面板时区的 Y-m-d），存在站点设置里，机器人重启、换机器都不会重发 */
+    public const DIGEST_SETTING = 'refund_digest_date';
+
+    /**
+     * 每日汇总（每天 0 点在群里提醒一次还没处理完的单）。今天还没发过、群里有没处理完的单时返回要发的内容；
+     * 机器人发出后调 /digested 记下日期。没有要提醒的单时直接记成今天已发，不打扰群。
+     * 第一次（还没有记录）只记下今天，从明天 0 点开始发：刚上线那一刻不要突然冒一条。
+     *
+     * @return array{date: string, total: int, cards: list<array<string, mixed>>}|null
+     */
+    public static function dueDigest(int $limit = 10): ?array
+    {
+        $today = date('Y-m-d');
+        $last = (string) admin_setting(self::DIGEST_SETTING, '');
+        if ($last === '' || $last > $today) {
+            // 没有记录，或记录在「未来」（改过服务器时间）：从今天重新算起
+            if ($last !== $today) {
+                admin_setting([self::DIGEST_SETTING => $today]);
+            }
+            return null;
+        }
+        if ($last === $today) {
+            return null;
+        }
+        $query = RefundRequest::forGroup()->whereIn('status', RefundRequest::OPEN);
+        $total = (int) (clone $query)->count();
+        if ($total === 0) {
+            admin_setting([self::DIGEST_SETTING => $today]);
+            return null;
+        }
+        return [
+            'date' => $today,
+            'total' => $total,
+            'cards' => RefundPresenter::groupCards(self::ordered($query)->limit($limit)->get()),
+        ];
+    }
+
+    /** 机器人发出了某天的汇总；只往后记，旧日期的回报（比如重试晚到）不会把日期改回去 */
+    public static function markDigest(string $date): void
+    {
+        if ($date > (string) admin_setting(self::DIGEST_SETTING, '')) {
+            admin_setting([self::DIGEST_SETTING => $date]);
+        }
+    }
+
     /** 待处理在前（越早申请越靠前），处理完的按时间倒序 */
     public static function ordered(?Builder $query = null): Builder
     {

@@ -162,6 +162,8 @@ final class RefundSettings
             'order_types' => $this->orderTypes,
             // 按量充值（首充、续充）也可以退，不受 order_types 限制
             'payg' => true,
+            // 网关实付部分只认易支付（支付宝、微信），USDT 等不能自助退款；纯余额支付的照常可以退
+            'epay_only' => true,
             'max_per_user' => $this->maxPerUser,
             // 提交后多少分钟内可以自己撤销（0 = 提交后不能撤销），前端在确认框里要说清楚
             'cancel_minutes' => $this->cancelMinutes,
@@ -189,6 +191,8 @@ final class RefundSettings
             'refund_order_types' => $this->orderTypes,
             // 按量充值：首充、续充都能退，上限按这一笔买的流量算
             'refund_payg' => 1,
+            // 只有支付宝、微信（易支付）付款的订单能退，USDT 等不行；前台据此写条件
+            'refund_epay_only' => 1,
         ];
     }
 

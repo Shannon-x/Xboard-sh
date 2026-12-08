@@ -78,6 +78,7 @@
 
 - 功能已打开；订单是已完成的**新购**（可在设置里把续费也放开），或者**按量充值**（首充、续充都可以，不受订单类型设置限制）。套餐变更（包括从包月换到按量的那一单）、流量重置、流量加购、后台手工开通的订单不支持自助退款；
 - 实付金额大于 0，且在付款后 `refund_window_hours` 小时内；
+- 网关实付的部分是用**易支付**（支付插件 `EPay`，即支付宝、微信）付的：群里的支付商只能退这一种，USDT 等其他网关付的单返回 `payment_unsupported`。纯余额支付（网关实付 0）退回余额、不经过支付商，照常可以退。收银台的支付方式列表（`getPaymentMethod`）每项带 `refundable`，前台据此决定账单里显示不显示退款说明；
 - 付款之后的已用流量不超过这张订单的流量上限：**这张订单买的流量 × `refund_traffic_percent`%，最多 `refund_traffic_limit_mb`**。默认 10%、封顶 50 GB：50 GB 的套餐可用 5 GB，100 GB 可用 10 GB，550 GB 以上一律 50 GB。买的流量看下单时的规格快照（自选流量按选的算），按量充值看这一笔买的 GB（`v2_payg_log.bytes`，档位赠送和首充赠送不算）。比例设 0、或者算不出买了多少（不限量、套餐已删）时用封顶；
 - 账户没被封禁；没有另一笔处理中的退款；已退款次数没到 `refund_max_per_user`；
 - 这张订单之后没有别的订单（未支付的要先取消，已生效的不能退）；
@@ -121,7 +122,7 @@
 
 失败时 `data.reason` 是原因代码（`window_passed`、`traffic_exceeded`、`in_progress`、`state_conflict`、`cancel_locked`、`qr_required`、`qr_invalid` …），前端按代码显示自己语言的文案。
 
-公共配置（`GET /api/v1/guest/comm/config`）在功能打开时带 `refund_enable`、`refund_window_hours`、`refund_traffic_percent`、`refund_traffic_limit_bytes`（封顶）、`refund_max_per_user`、`refund_order_types`、`refund_payg`（按量充值也能退），前台据此显示「N 小时内符合条件全额退款」的宣传和条款；关着的时候只有 `refund_enable: 0`。
+公共配置（`GET /api/v1/guest/comm/config`）在功能打开时带 `refund_enable`、`refund_window_hours`、`refund_traffic_percent`、`refund_traffic_limit_bytes`（封顶）、`refund_max_per_user`、`refund_order_types`、`refund_payg`（按量充值也能退）、`refund_epay_only`（只有支付宝、微信付款的单能退），前台据此显示「N 小时内符合条件全额退款」的宣传和条款；关着的时候只有 `refund_enable: 0`。
 
 后台（`/api/v2/{secure_path}/refund/*`）：`fetch`、`stats`、`detail`、`qr`（收款码的 data URL，按需取；列表和详情里只有 `has_qr`、`api_trade_no`）、`claim`、`release`、`complete`、`reject`、`reopen`、`config`、`config/save`、`config/token`。列表和详情带 `can_cancel`、`cancel_until`、`locked_at`、`goes_to_group`、`in_group`；`can_cancel` 为真时 `complete` 返回 `claim_first`。
 
@@ -130,6 +131,7 @@
 - `GET sync` 先把冷静期到点的申请交出来，再返回该发 / 该改的卡片、该催办的单、通知群设置。机器人按 `poll_seconds` 轮询
 - `POST ack` `{id, version, chat_id?, message_id?}` 卡片已发出 / 已改好
 - `POST reminded` `{ids}`
+- 每日汇总：每天 0 点（面板时区）之后的第一次 `sync` 带 `digest` `{date, total, cards}`：群里还没处理完的单（最多 10 张，和卡片一样只有付款信息）。机器人发到通知群后 `POST digested` `{date}`；当天不再下发。没有没处理完的单时不下发、直接记成当天已发。日期记在站点设置 `refund_digest_date`，机器人重启、换机器都不会重发；第一次上线只记下当天，从第二天 0 点开始
 - `POST action` `{id, action: claim|release|complete, tg_id, tg_name, gateway_refund_no?}`
 - `GET pending | lookup?q=`（订单号 / 系统单号 / 接口单号 / 退款单号，或 `?id=`）`| operator`（都带 `tg_id`）
 - `GET qr?id=` 收款码图片本身（`image/jpeg`），只给群里看得到的单。卡片上 `has_qr` 为真时机器人取一次，以图片 + 说明文字发出

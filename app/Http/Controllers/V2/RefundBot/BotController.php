@@ -53,6 +53,8 @@ class BotController extends Controller
             'settings' => $this->botSettings($settings),
             'cards' => $ready ? RefundPresenter::groupCards(RefundQueue::outOfSync()) : [],
             'reminders' => $ready ? RefundPresenter::groupCards(RefundQueue::dueReminders($settings)) : [],
+            // 每天 0 点（面板时区）一条汇总：还有哪些单没处理完。没有要提醒的、今天已经发过时为 null
+            'digest' => $ready ? RefundQueue::dueDigest() : null,
             'server_time' => time(),
         ]);
     }
@@ -88,6 +90,17 @@ class BotController extends Controller
         RefundRequest::whereIn('id', $data['ids'])->whereIn('status', RefundRequest::OPEN)
             ->update(['reminded_at' => time(), 'remind_count' => DB::raw('remind_count + 1')]);
         return $this->ok(['reminded' => count($data['ids'])]);
+    }
+
+    /** 每日汇总已发出（date 是 /sync 里 digest.date 原样带回来的） */
+    public function digested(Request $request): JsonResponse
+    {
+        $data = $this->validated($request, ['date' => 'required|date_format:Y-m-d']);
+        if ($data instanceof JsonResponse) {
+            return $data;
+        }
+        RefundQueue::markDigest($data['date']);
+        return $this->ok(['date' => $data['date']]);
     }
 
     /** 这个 Telegram 账号是不是工作人员（私聊 /start、/help 时用来说人话） */

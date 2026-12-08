@@ -20,6 +20,7 @@ class RefundBotRoute
             $router->get('/sync', [BotController::class, 'sync']);
             $router->post('/ack', [BotController::class, 'ack']);
             $router->post('/reminded', [BotController::class, 'reminded']);
+            $router->post('/digested', [BotController::class, 'digested']);
             $router->get('/operator', [BotController::class, 'operator']);
             $router->post('/action', [BotController::class, 'action']);
             $router->get('/pending', [BotController::class, 'pending']);

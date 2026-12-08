@@ -48,7 +48,7 @@ class McpTokenService
             return self::REASON_DISABLED;
         }
         // 后台账号不发：令牌只代表客户本人，管理员的账号另有两步验证与接口令牌
-        if ($user->banned || $user->is_admin) {
+        if ($user->banned || $user->is_admin || $user->deletion_due_at !== null) {
             return self::REASON_ACCOUNT;
         }
         $paid = Order::where('user_id', $user->id)

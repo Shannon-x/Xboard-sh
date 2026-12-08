@@ -49,7 +49,8 @@ final class EnforcedUserPurge
         $rows = PaymentVerification::query()
             ->whereNotNull('enforce_snapshot')
             ->whereNotNull('user_id')
-            ->whereIn('user_id', User::where('banned', 1)->where('is_admin', 0)->where('is_staff', 0)->select('id'))
+            // 自助注销过的账号已经匿名化，按注销存档的保留期清除（AccountDeletionService::purge），这里不再提前删
+            ->whereIn('user_id', User::where('banned', 1)->where('is_admin', 0)->where('is_staff', 0)->whereNull('account_deleted_at')->select('id'))
             ->groupBy('user_id')
             ->selectRaw('user_id, MAX(' . self::ENFORCED_AT . ') AS enforced_at')
             ->get();
@@ -80,6 +81,9 @@ final class EnforcedUserPurge
     {
         if ((int) $user->banned !== 1) {
             return '已解封';
+        }
+        if ($user->account_deleted_at !== null) {
+            return '用户已自助注销，按注销存档的保留期清除';
         }
         if ($user->is_admin || $user->is_staff) {
             return '管理员 / 客服账号';

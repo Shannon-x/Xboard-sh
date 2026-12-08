@@ -1,6 +1,7 @@
 <?php
 namespace App\Http\Routes\V1;
 
+use App\Http\Controllers\V1\User\AccountDeletionController;
 use App\Http\Controllers\V1\User\CommController;
 use App\Http\Controllers\V1\User\AdvanceCycleController;
 use App\Http\Controllers\V1\User\BillingController;
@@ -108,6 +109,15 @@ class UserRoute
                 ->middleware('throttle:refund-apply');
             $router->post('/refund/cancel', [RefundController::class, 'cancel'])
                 ->middleware('throttle:refund-apply');
+            // 自助注销：规则与能否申请 / 发邮箱验证码 / 申请 / 撤回（四条都登记进 sufe-middleware-rs 的 pathname.rs）。
+            // 冷静期里中间件 User 只放行 status、cancel 等几条，见 User::PENDING_DELETION_ALLOWED
+            $router->get('/account-deletion/status', [AccountDeletionController::class, 'status']);
+            $router->post('/account-deletion/send-code', [AccountDeletionController::class, 'sendCode'])
+                ->middleware('throttle:account-deletion');
+            $router->post('/account-deletion/apply', [AccountDeletionController::class, 'apply'])
+                ->middleware('throttle:account-deletion');
+            $router->post('/account-deletion/cancel', [AccountDeletionController::class, 'cancel'])
+                ->middleware('throttle:account-deletion');
             // Billing：收据 / 账单归档、余额流水、邮箱投递自测
             $router->get('/billing/documents', [BillingController::class, 'documents']);
             $router->get('/balance/log', [BillingController::class, 'balanceLog']);

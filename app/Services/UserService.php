@@ -213,7 +213,8 @@ class UserService
         // 处理计划
         if (isset($data['plan_id'])) {
             $this->setPlanForUser($user, $data['plan_id'], $data['expired_at'] ?? null);
-        } else {
+        } elseif (!\App\Services\AccountDeletion\ReturningUser::noNewbie((string) $data['email'])) {
+            // 用注销过的邮箱重新注册的不送试用（后台「账号注销」的开关，见 ReturningUser）
             $this->setTryOutPlan(user: $user);
         }
 

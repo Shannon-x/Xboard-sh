@@ -437,6 +437,10 @@ class UserController extends Controller
         if (!$user) {
             return $this->fail([400202, '用户不存在']);
         }
+        // 自助注销后的匿名账号只能查看：改了邮箱 / 套餐就不再是注销时的样子，存档也对不上了
+        if ($user->account_deleted_at !== null) {
+            return $this->fail([400, '该账号已注销，只能查看，注销存档在「账号注销」页']);
+        }
         if (isset($params['email'])) {
             if (User::byEmail($params['email'])->first() && $user->email !== $params['email']) {
                 return $this->fail([400201, '邮箱已被使用']);

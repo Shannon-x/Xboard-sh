@@ -27,6 +27,7 @@ use App\Http\Controllers\V2\Admin\TrafficResetController;
 use App\Http\Controllers\V2\Admin\CommissionPeriodController;
 use App\Http\Controllers\V2\Admin\WithdrawController;
 use App\Http\Controllers\V2\Admin\BillingController;
+use App\Http\Controllers\V2\Admin\AccountDeletionController;
 use App\Http\Controllers\V2\Admin\RefundController;
 use App\Http\Controllers\V2\Admin\MailController;
 use App\Http\Controllers\V2\Admin\McpController;
@@ -261,6 +262,17 @@ class AdminRoute
                 $router->get('/config', [RefundController::class, 'config']);
                 $router->post('/config/save', [RefundController::class, 'saveConfig']);
                 $router->post('/config/token', [RefundController::class, 'rotateToken']);
+            });
+
+            // 账号注销：注销申请与证据存档（只读，按原邮箱搜）和冷静期 / 保留期设置。执行是定时任务自动做的
+            $router->group([
+                'prefix' => 'account-deletion'
+            ], function ($router) {
+                $router->any('/fetch', [AccountDeletionController::class, 'fetch']);
+                $router->get('/stats', [AccountDeletionController::class, 'stats']);
+                $router->get('/detail', [AccountDeletionController::class, 'detail']);
+                $router->get('/config', [AccountDeletionController::class, 'config']);
+                $router->post('/config/save', [AccountDeletionController::class, 'saveConfig']);
             });
 
             // Billing：归档的收据 / 账单（查询、重发）与余额流水（查询、手工调整）

@@ -48,6 +48,7 @@ final class ScheduleTracker
         'payment:epay-complaints' => '易支付投诉巡检',
         'payment:refund-watch' => '退款回查封号',
         'payment:purge-banned' => '封号满 180 天删号',
+        'account:process-deletions' => '自助注销执行与存档清除',
         'payment:alert-digest' => '支付异常日报',
         'commission:refresh-usdt-rate' => 'USDT 汇率刷新',
         'ticket:clean-attachments' => '工单附件清理',

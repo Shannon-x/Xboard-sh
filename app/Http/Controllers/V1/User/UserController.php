@@ -155,7 +155,9 @@ class UserController extends Controller
                 'discount',
                 'commission_rate',
                 'telegram_id',
-                'uuid'
+                'uuid',
+                // 注销冷静期：预定执行注销的时间。有值时前端只显示注销进度和撤回（其余接口返回 423）
+                'deletion_due_at',
             ])
             ->first();
         if (!$user) {

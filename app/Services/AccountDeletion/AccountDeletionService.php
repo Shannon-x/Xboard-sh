@@ -236,7 +236,7 @@ final class AccountDeletionService
                 // 冷静期里账号被后台直接删掉了：没有东西可匿名化，申请记成已完成
                 $deletion->status = AccountDeletion::STATUS_COMPLETED;
                 $deletion->completed_at = $now;
-                $deletion->purge_at = $now + AccountDeletionSettings::fromSettings()->retentionSeconds();
+                $deletion->purge_at = $now + self::retentionSecondsFor($deletion);
                 $deletion->log('completed', '账号已不存在（冷静期内被后台删除）');
                 $deletion->save();
                 return ['done' => $deletion, 'email' => null];
@@ -263,7 +263,7 @@ final class AccountDeletionService
 
             $deletion->status = AccountDeletion::STATUS_COMPLETED;
             $deletion->completed_at = $now;
-            $deletion->purge_at = $now + AccountDeletionSettings::fromSettings()->retentionSeconds();
+            $deletion->purge_at = $now + self::retentionSecondsFor($deletion);
             $deletion->log('completed');
             $deletion->save();
             return ['done' => $deletion, 'email' => $email];
@@ -500,6 +500,13 @@ final class AccountDeletionService
     }
 
     /** 1095 天 → 3 年；不是整年的按天 */
+    /** 存档保留多久按用户申请时同意的规则算（记在 meta.rules），之后后台改设置不影响已提交的申请 */
+    private static function retentionSecondsFor(AccountDeletion $deletion): int
+    {
+        $days = (int) ((((array) ($deletion->meta ?? []))['rules'] ?? [])['retention_days'] ?? 0);
+        return $days > 0 ? $days * 86400 : AccountDeletionSettings::fromSettings()->retentionSeconds();
+    }
+
     public static function retentionLabel(int $days): string
     {
         return $days % 365 === 0 ? ($days / 365) . ' 年' : $days . ' 天';

@@ -316,6 +316,8 @@ class AccountDeletionTest extends TestCase
         $service = new AccountDeletionService();
         $this->assertSame([], $service->run(time())['completed']);
 
+        // 申请之后后台改了保留期：已提交的申请仍按用户同意时的 3 年算
+        admin_setting(['account_deletion_retention_days' => 30]);
         $this->due($deletion);
         $this->artisan('account:process-deletions')->assertExitCode(0);
 

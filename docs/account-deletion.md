@@ -71,7 +71,7 @@
 |---|---|---|
 | `account_deletion_enable` | 0 | 总开关。关着时设置页不显示注销入口，服务条款不显示注销条款 |
 | `account_deletion_cooling_days` | 7 | 冷静期（0–90 天）。0 = 下一次定时任务（一小时内）就执行 |
-| `account_deletion_retention_days` | 1095 | 存档保留期（30–3650 天） |
+| `account_deletion_retention_days` | 1095 | 存档保留期（30–3650 天）。按用户提交申请时的值算，之后改设置不影响已提交的申请 |
 | `account_deletion_rejoin_no_newbie` | 1 | 重新注册不享受新人福利 |
 
 公共配置 `/guest/comm/config` 在开着时带上 `account_deletion_cooling_days`、`account_deletion_retention_days`、`account_deletion_rejoin_no_newbie`，前台服务条款里的数字从这里取。

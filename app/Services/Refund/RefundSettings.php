@@ -13,7 +13,10 @@ use App\Models\Order;
 final class RefundSettings
 {
     public const DEFAULT_WINDOW_HOURS = 48;
+    /** 流量上限的封顶（MB）。上限 = 这张订单买的流量 × 比例，但不超过封顶 */
     public const DEFAULT_TRAFFIC_LIMIT_MB = 51200; // 50 GB
+    /** 流量上限占这张订单所购流量的百分比；0 = 不按比例，一律用封顶 */
+    public const DEFAULT_TRAFFIC_PERCENT = 10;
     public const DEFAULT_REMIND_HOURS = 6;
     /** 冷静期：用户提交后多少分钟内可以自己撤销，期间申请不发到群里。0 = 提交即发、不能撤销 */
     public const DEFAULT_CANCEL_MINUTES = 10;
@@ -27,6 +30,7 @@ final class RefundSettings
         'refund_enable' => 'nullable|boolean',
         'refund_window_hours' => 'nullable|integer|min:1|max:720',
         'refund_traffic_limit_mb' => 'nullable|integer|min:0|max:10485760',
+        'refund_traffic_percent' => 'nullable|integer|min:0|max:100',
         'refund_order_types' => 'nullable|array',
         'refund_order_types.*' => 'integer|in:1,2',
         'refund_max_per_user' => 'nullable|integer|min:0|max:100',
@@ -47,6 +51,7 @@ final class RefundSettings
         public readonly bool $enabled,
         public readonly int $windowHours,
         public readonly int $trafficLimitMb,
+        public readonly int $trafficPercent,
         public readonly array $orderTypes,
         public readonly int $maxPerUser,
         public readonly bool $feeRefundable,
@@ -76,6 +81,7 @@ final class RefundSettings
             enabled: (bool) (int) admin_setting('refund_enable', 0),
             windowHours: max(1, min(720, (int) admin_setting('refund_window_hours', self::DEFAULT_WINDOW_HOURS))),
             trafficLimitMb: max(0, (int) admin_setting('refund_traffic_limit_mb', self::DEFAULT_TRAFFIC_LIMIT_MB)),
+            trafficPercent: max(0, min(100, (int) admin_setting('refund_traffic_percent', self::DEFAULT_TRAFFIC_PERCENT))),
             orderTypes: $types === [] ? [Order::TYPE_NEW_PURCHASE] : $types,
             maxPerUser: max(0, (int) admin_setting('refund_max_per_user', 1)),
             feeRefundable: (bool) (int) admin_setting('refund_fee_refundable', 1),
@@ -101,9 +107,26 @@ final class RefundSettings
         return $this->windowHours * 3600;
     }
 
+    /** 流量上限的封顶（字节） */
     public function trafficLimitBytes(): int
     {
         return $this->trafficLimitMb * 1024 * 1024;
+    }
+
+    /**
+     * 一张订单的流量上限（字节）：这张订单买的流量 × 比例，不超过封顶。
+     * 小套餐不会用光再退（50 GB 的套餐只能用 5 GB），大套餐到封顶为止跟原来一样。
+     * 比例设为 0、或者算不出这张订单买了多少流量（不限量套餐、套餐已删）时，一律用封顶。
+     *
+     * @param int|null $purchasedBytes 这张订单买的流量（字节，不含赠送），见 RefundTraffic::purchasedBytes
+     */
+    public function trafficLimitFor(?int $purchasedBytes): int
+    {
+        $cap = $this->trafficLimitBytes();
+        if ($this->trafficPercent <= 0 || $purchasedBytes === null || $purchasedBytes <= 0) {
+            return $cap;
+        }
+        return min($cap, intdiv($purchasedBytes * $this->trafficPercent, 100));
     }
 
     /** 给后台 / 机器人看的设置（不含密钥本身） */
@@ -113,6 +136,7 @@ final class RefundSettings
             'refund_enable' => $this->enabled,
             'refund_window_hours' => $this->windowHours,
             'refund_traffic_limit_mb' => $this->trafficLimitMb,
+            'refund_traffic_percent' => $this->trafficPercent,
             'refund_order_types' => $this->orderTypes,
             'refund_max_per_user' => $this->maxPerUser,
             'refund_fee_refundable' => $this->feeRefundable,
@@ -132,8 +156,12 @@ final class RefundSettings
         return [
             'enabled' => $this->enabled,
             'window_hours' => $this->windowHours,
+            // 流量上限 = 这张订单买的流量 × traffic_percent%，最多 traffic_limit_bytes（每张订单的具体数字见资格里的 traffic_limit）
             'traffic_limit_bytes' => $this->trafficLimitBytes(),
+            'traffic_percent' => $this->trafficPercent,
             'order_types' => $this->orderTypes,
+            // 按量充值（首充、续充）也可以退，不受 order_types 限制
+            'payg' => true,
             'max_per_user' => $this->maxPerUser,
             // 提交后多少分钟内可以自己撤销（0 = 提交后不能撤销），前端在确认框里要说清楚
             'cancel_minutes' => $this->cancelMinutes,
@@ -153,10 +181,14 @@ final class RefundSettings
         return [
             'refund_enable' => 1,
             'refund_window_hours' => $this->windowHours,
+            // 流量上限的封顶；refund_traffic_percent > 0 时每张订单的上限 = 所购流量 × 百分比，最多到封顶
             'refund_traffic_limit_bytes' => $this->trafficLimitBytes(),
+            'refund_traffic_percent' => $this->trafficPercent,
             'refund_max_per_user' => $this->maxPerUser,
-            // 1 = 新购，2 = 续费
+            // 1 = 新购，2 = 续费（普通套餐）
             'refund_order_types' => $this->orderTypes,
+            // 按量充值：首充、续充都能退，上限按这一笔买的流量算
+            'refund_payg' => 1,
         ];
     }
 

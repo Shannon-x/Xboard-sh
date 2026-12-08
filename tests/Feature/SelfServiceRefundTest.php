@@ -254,7 +254,8 @@ class SelfServiceRefundTest extends TestCase
             ->assertJsonPath('data.refund_traffic_percent', 10)
             ->assertJsonPath('data.refund_max_per_user', 1)
             ->assertJsonPath('data.refund_order_types', [1])
-            ->assertJsonPath('data.refund_payg', 1);
+            ->assertJsonPath('data.refund_payg', 1)
+            ->assertJsonPath('data.refund_epay_only', 1);
 
         // 关掉之后只剩开关：前台不再宣传，也拿不到条件数字
         admin_setting(['refund_enable' => 0]);
@@ -1063,6 +1064,71 @@ class SelfServiceRefundTest extends TestCase
         $this->assertSame(['submitted', 'rejected'], array_column($response->json('data.cards.0.timeline'), 'action'));
         $this->assertSame([], array_filter(array_column($response->json('data.cards.0.timeline'), 'actor')));
         $this->assertCount(0, RefundQueue::dueReminders(RefundSettings::fromSettings()));
+    }
+
+    public function test_group_gets_one_digest_a_day_listing_what_is_still_open(): void
+    {
+        admin_setting(['refund_bot_token' => self::BOT_TOKEN, 'refund_tg_chat_id' => '-100555']);
+        $today = date('Y-m-d');
+        $yesterday = date('Y-m-d', strtotime('-1 day'));
+
+        // 刚上线还没有记录：只记下今天，不立刻发（从明天 0 点开始）
+        $this->bot('GET', '/sync')->assertJsonPath('data.digest', null);
+        $this->assertSame($today, admin_setting(RefundQueue::DIGEST_SETTING));
+
+        // 昨天发过、今天还没发，但没有要处理的单：不发，直接记成今天
+        admin_setting([RefundQueue::DIGEST_SETTING => $yesterday]);
+        $this->bot('GET', '/sync')->assertJsonPath('data.digest', null);
+        $this->assertSame($today, admin_setting(RefundQueue::DIGEST_SETTING));
+
+        // 两笔交到群里的、一笔还在冷静期（群里看不到，不列）
+        $service = new RefundService();
+        foreach ([1, 2] as $_) {
+            $user = $this->user();
+            $this->coolOff($service->request($user, $this->paidOrder($user), qr: $this->qr()));
+        }
+        $fresh = $this->user();
+        $service->request($fresh, $this->paidOrder($fresh), qr: $this->qr());
+        admin_setting(['refund_cancel_minutes' => 10, RefundQueue::DIGEST_SETTING => $yesterday]);
+
+        $digest = $this->bot('GET', '/sync')->assertStatus(200)->json('data.digest');
+        $this->assertSame($today, $digest['date']);
+        $this->assertSame(2, $digest['total']);
+        $this->assertCount(2, $digest['cards']);
+        $this->assertArrayNotHasKey('plan_name', $digest['cards'][0], '和卡片一样只给付款信息');
+
+        // 机器人发出后回报：今天不再下发；晚到的旧日期回报不会把日期改回去
+        $this->bot('POST', '/digested', ['date' => $today])->assertStatus(200);
+        $this->bot('GET', '/sync')->assertJsonPath('data.digest', null);
+        $this->bot('POST', '/digested', ['date' => $yesterday])->assertStatus(200);
+        $this->assertSame($today, admin_setting(RefundQueue::DIGEST_SETTING));
+        $this->bot('POST', '/digested', ['date' => 'tomorrow'])->assertStatus(422);
+    }
+
+    public function test_only_orders_paid_through_epay_or_balance_can_be_refunded(): void
+    {
+        $usdt = Payment::create([
+            'uuid' => Str::random(8), 'payment' => 'BEpusdt', 'name' => 'USDT', 'enable' => true,
+            'config' => ['url' => 'https://usdt.test', 'key' => 'k'],
+        ]);
+        $user = $this->user();
+        $order = $this->paidOrder($user, ['payment_id' => $usdt->id]);
+        $this->assertSame('payment_unsupported', RefundEligibility::check($user->fresh(), $order)['reason']);
+
+        // 纯余额支付（网关实付 0）：退回余额，不经过支付商，照常可以退
+        $balanceUser = $this->user();
+        $balanceOrder = $this->paidOrder($balanceUser, ['total_amount' => 0, 'balance_amount' => 2000, 'payment_id' => null]);
+        $this->assertTrue(RefundEligibility::check($balanceUser->fresh(), $balanceOrder)['eligible']);
+
+        // 易支付付的照常可以退
+        $epayUser = $this->user();
+        $this->assertTrue(RefundEligibility::check($epayUser->fresh(), $this->paidOrder($epayUser))['eligible']);
+
+        // 收银台：每个支付方式带上能不能自助退款
+        Sanctum::actingAs($epayUser);
+        $methods = collect($this->getJson('/api/v1/user/order/getPaymentMethod')->assertStatus(200)->json('data'))
+            ->pluck('refundable', 'payment')->all();
+        $this->assertSame(['EPay' => true, 'BEpusdt' => false], $methods);
     }
 
     public function test_requests_withdrawn_or_settled_before_the_handoff_never_reach_the_group(): void

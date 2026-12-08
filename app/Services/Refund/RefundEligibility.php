@@ -4,6 +4,7 @@ namespace App\Services\Refund;
 
 use App\Models\Order;
 use App\Models\OrderOpenState;
+use App\Models\Payment;
 use App\Models\PaymentVerification;
 use App\Models\Plan;
 use App\Models\RefundRequest;
@@ -22,6 +23,7 @@ use App\Services\Payg\PaygConfig;
  *   type_unsupported    订单类型不支持自助退款（套餐变更、流量重置、流量加购…）
  *   manual_order        后台人工补单 / 没有付款记录
  *   free_order          实付为 0
+ *   payment_unsupported 网关那部分不是用易支付（支付宝、微信）付的，比如 USDT：退款要支付商经手，只有易支付的能退
  *   window_passed       超过了可申请的时间
  *   account_restricted  账户被封禁
  *   other_in_progress   该用户有另一笔退款在处理
@@ -34,9 +36,15 @@ use App\Services\Payg\PaygConfig;
  *
  * 按量充值（按量钱包的首充、续充）也可以退，不受「订单类型」设置限制：上限按这一笔买的流量算（赠送不算）；
  * 续充退款只从钱包里减掉这一笔，期间用掉的流量从原余额扣（见 RefundTraffic::stackedGrant）。
+ *
+ * 付款方式：网关实付的部分只认易支付（插件 EPay，即支付宝、微信），群里的支付商（牛牛支付）只能退这一种；
+ * USDT 等其他网关付的单不能自助退款。纯余额支付的单退回余额，不经过支付商，照常可以退。
  */
 final class RefundEligibility
 {
+    /** 网关实付部分能自助退款的支付插件（v2_payment.payment） */
+    public const REFUNDABLE_GATEWAYS = ['EPay'];
+
     /**
      * @return array{eligible: bool, reason: ?string, window_hours: int, deadline_at: ?int,
      *     traffic_used: ?int, traffic_limit: int, amount_total: int, amount_cash: int,
@@ -85,6 +93,9 @@ final class RefundEligibility
         }
         if ($amounts['amount_total'] <= 0) {
             return $deny('free_order');
+        }
+        if (!self::paymentSupported($order)) {
+            return $deny('payment_unsupported');
         }
         if (time() > $paidAt + $settings->windowSeconds()) {
             return $deny('window_passed');
@@ -151,6 +162,25 @@ final class RefundEligibility
             'amount_handling' => $handling,
             'amount_balance' => $balance,
         ];
+    }
+
+    /**
+     * 网关实付那部分是不是用能自助退款的方式付的。纯余额支付（网关实付为 0）不经过支付商，算支持。
+     * 注：EPay 插件也配过 USDT、Stripe 通道（早已停用，那些单早过了时间窗），这里只看插件，不再细分。
+     */
+    public static function paymentSupported(Order $order): bool
+    {
+        if ((int) $order->total_amount <= 0) {
+            return true;
+        }
+        $gateway = $order->payment_id ? Payment::whereKey($order->payment_id)->value('payment') : null;
+        return self::gatewayRefundable($gateway);
+    }
+
+    /** 这个支付插件付的单能不能自助退款（收银台据此决定显示不显示退款说明） */
+    public static function gatewayRefundable(?string $gateway): bool
+    {
+        return $gateway !== null && in_array($gateway, self::REFUNDABLE_GATEWAYS, true);
     }
 
     private static function typeSupported(Order $order, RefundSettings $settings): bool

@@ -226,6 +226,8 @@ class OrderController extends Controller
             $method->setAttribute('supports_recharge', CheckoutService::supportsRecharge($method));
             // 单笔上限（分，含手续费）；null = 不限。只给出这个数，配置本身（密钥）不下发
             $method->setAttribute('max_amount', CheckoutService::maxAmount($method));
+            // 用这个方式付的单能不能自助退款（只有易支付能退）；收银台据此决定显示不显示退款说明
+            $method->setAttribute('refundable', \App\Services\Refund\RefundEligibility::gatewayRefundable((string) $method->payment));
             $method->makeHidden('config');
         });
         return $this->success($methods);

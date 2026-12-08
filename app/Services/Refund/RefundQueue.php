@@ -42,7 +42,9 @@ final class RefundQueue
             $like = '%' . addcslashes($keyword, '%_\\') . '%';
             $userIds = User::where('email', 'like', $like)->limit(200)->pluck('id')->all();
             $query->where(function (Builder $q) use ($keyword, $like, $userIds) {
-                $q->where('refund_no', 'like', $like)->orWhere('trade_no', 'like', $like);
+                $q->where('refund_no', 'like', $like)->orWhere('trade_no', 'like', $like)
+                    // 支付商报过来的系统单号 / 接口单号，精确匹配
+                    ->orWhere('callback_no', $keyword)->orWhere('api_trade_no', $keyword);
                 if ($userIds !== []) {
                     $q->orWhereIn('user_id', $userIds);
                 }

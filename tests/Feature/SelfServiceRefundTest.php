@@ -1205,6 +1205,7 @@ class SelfServiceRefundTest extends TestCase
         $this->assertEqualsWithDelta(time() + 600, $list['data'][0]['cancel_until'], 5);
         $this->assertSame(1, $this->postJson($this->adminPath('/refund/fetch'), ['keyword' => $user->email])->json('total'));
         $this->assertSame(0, $this->postJson($this->adminPath('/refund/fetch'), ['keyword' => 'nobody@nowhere'])->json('total'));
+        $this->assertSame(1, $this->postJson($this->adminPath('/refund/fetch'), ['keyword' => $order->callback_no])->json('total'));
         $this->assertSame(0, $this->postJson($this->adminPath('/refund/fetch'), ['status' => 'refunded'])->json('total'));
 
         $this->getJson($this->adminPath('/refund/stats'))->assertStatus(200)

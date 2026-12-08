@@ -8,7 +8,7 @@
 
 | 步骤 | 谁 | 结果 |
 |---|---|---|
-| 申请 | 用户（订单页） | 退款单 `pending`；套餐立刻停用，账户回到这张订单开通前；发「已收到退款申请」邮件（写明撤销的截止时间）。这时只有后台看得到 |
+| 申请 | 用户（订单页，有网关实付的必须上传支付宝 / 微信收款码） | 退款单 `pending`；套餐立刻停用，账户回到这张订单开通前；发「已收到退款申请」邮件（写明撤销的截止时间）；队列向网关查接口单号。这时只有后台看得到 |
 | 撤销 | 用户（冷静期内，且还没被认领） | `cancelled`；套餐照申请前恢复；可以重新申请。支付商从头到尾没见过这张单 |
 | 交群 | 系统（冷静期 `refund_cancel_minutes` 到点） | 仍是 `pending`，写入 `locked_at`；机器人把卡片发到群里。**从这一刻起用户不能再撤销** |
 | 认领 | 群里的人或后台 | `processing`，卡片写上处理人。冷静期内在后台认领同样立刻关闭用户的撤销 |
@@ -44,7 +44,25 @@
 
 ### 群里只有付款信息
 
-群是发给支付商的。机器人拿到的卡片（`RefundPresenter::groupCard()`）只有：退款单号、订单号、网关交易号、支付方式、要退的金额、订单实付金额、付款时间、谁在处理、退款流水号。**套餐名、周期、用量、用户邮箱、退款原因、拒绝理由、佣金、核验结论一律不下发**，不是机器人不显示，而是接口就不给。
+群是发给支付商的。机器人拿到的卡片（`RefundPresenter::groupCard()`）只有：退款单号、订单号、系统单号、接口单号、支付方式、要退的金额、订单实付金额、付款时间、有没有收款码、谁在处理、退款流水号。**套餐名、周期、用量、用户邮箱、退款原因、拒绝理由、佣金、核验结论一律不下发**，不是机器人不显示，而是接口就不给。
+
+卡片按支付商（牛牛支付）要的格式排：
+
+```
+🔔 退款申请
+系统单号：…   ← callback_no，牛牛支付自己的交易号（回调里的 trade_no）
+接口单号：…   ← api_trade_no，支付宝 / 微信侧的交易号
+退款金额：…   ← amount_cash
+订单金额：…   ← amount_paid（订单实付，含手续费）
+付款时间：…
+二维码：见图  ← 用户上传的收款码，整张卡片以图片 + 说明文字的形式发出
+```
+
+我们自己的订单号对支付商没用（易支付里的商户单号是每次发起支付的会话号，不是我们的订单号），卡片上不显示，只用来在群里查单。
+
+**接口单号**：支付回调里没有，申请后由 `FetchRefundApiTradeNoJob` 用易支付的查单接口取（V2 的 `/api/pay/query` 会回 `api_trade_no`），查到后卡片刷新一次。网关临时出错会重试；网关明确没有、或者不回这个字段就放弃，卡片上显示「—」，支付商按系统单号一样能找到。
+
+**收款码**：有的单子原路退不回去，支付商要按收款码转账，所以有网关实付的申请必须上传支付宝或微信收款码（`qr_required`）。入库前在 `RefundQrImage` 里重新编码成 JPEG：去掉 EXIF、透明处铺白底、长边压到 1600 像素以内，存在 `v2_refund_qr`（一张单一张，单独一张表，列表查询不会把图带出来）。前端上传前先压缩到几百 KB（中间件对请求体有 1 MB 的上限）。纯余额支付的单不进群，不要求也不存收款码。
 
 相应地：
 
@@ -93,16 +111,16 @@
 
 用户端（`/api/v1/user/refund/*`，登录态）：
 
-- `GET check?trade_no=` 政策（含 `cancel_minutes`）、这张订单的资格、最近一张退款单（含 `can_cancel`、`cancel_until`）
+- `GET check?trade_no=` 政策（含 `cancel_minutes`）、这张订单的资格、要不要收款码（`qr_required`）、最近一张退款单（含 `can_cancel`、`cancel_until`）
 - `GET fetch` 我的退款单
-- `POST apply` `{trade_no, reason?, reason_text?}`
+- `POST apply` `{trade_no, reason?, reason_text?, qr_code?}`；`qr_code` 是收款码的 data URL（PNG / JPG / WebP），`qr_required` 为真时必填
 - `POST cancel` `{id}`
 
-失败时 `data.reason` 是原因代码（`window_passed`、`traffic_exceeded`、`in_progress`、`state_conflict`、`cancel_locked` …），前端按代码显示自己语言的文案。
+失败时 `data.reason` 是原因代码（`window_passed`、`traffic_exceeded`、`in_progress`、`state_conflict`、`cancel_locked`、`qr_required`、`qr_invalid` …），前端按代码显示自己语言的文案。
 
 公共配置（`GET /api/v1/guest/comm/config`）在功能打开时带 `refund_enable`、`refund_window_hours`、`refund_traffic_limit_bytes`、`refund_max_per_user`、`refund_order_types`，前台据此显示「N 小时内符合条件全额退款」的宣传和条款；关着的时候只有 `refund_enable: 0`。
 
-后台（`/api/v2/{secure_path}/refund/*`）：`fetch`、`stats`、`detail`、`claim`、`release`、`complete`、`reject`、`reopen`、`config`、`config/save`、`config/token`。列表和详情带 `can_cancel`、`cancel_until`、`locked_at`、`goes_to_group`、`in_group`；`can_cancel` 为真时 `complete` 返回 `claim_first`。
+后台（`/api/v2/{secure_path}/refund/*`）：`fetch`、`stats`、`detail`、`qr`（收款码的 data URL，按需取；列表和详情里只有 `has_qr`、`api_trade_no`）、`claim`、`release`、`complete`、`reject`、`reopen`、`config`、`config/save`、`config/token`。列表和详情带 `can_cancel`、`cancel_until`、`locked_at`、`goes_to_group`、`in_group`；`can_cancel` 为真时 `complete` 返回 `claim_first`。
 
 机器人（`/api/v2/refund-bot/*`，`Authorization: Bearer <refund_bot_token>`；没生成密钥时整组 404）：
 
@@ -110,7 +128,8 @@
 - `POST ack` `{id, version, chat_id?, message_id?}` 卡片已发出 / 已改好
 - `POST reminded` `{ids}`
 - `POST action` `{id, action: claim|release|complete, tg_id, tg_name, gateway_refund_no?}`
-- `GET pending | lookup?q=`（订单号 / 交易号 / 退款单号，或 `?id=`）`| operator`（都带 `tg_id`）
+- `GET pending | lookup?q=`（订单号 / 系统单号 / 接口单号 / 退款单号，或 `?id=`）`| operator`（都带 `tg_id`）
+- `GET qr?id=` 收款码图片本身（`image/jpeg`），只给群里看得到的单。卡片上 `has_qr` 为真时机器人取一次，以图片 + 说明文字发出
 - `GET stats | settings`、`POST settings` `{tg_id, changes}`、`POST bind` `{tg_id, chat_id, thread_id?}`（仅面板管理员）
 
 卡片、查单、待办都只包含群里看得到的单，字段只有付款信息（见上）。
@@ -128,7 +147,7 @@
 
 ## 上线
 
-1. 部署并执行迁移（新增两张表、一列）。此时功能关闭，对用户无影响。
+1. 部署并执行迁移（`2026_12_07` 新增两张表、一列；`2026_12_08` 加接口单号一列和收款码表）。此时功能关闭，对用户无影响。
 2. 后台「自助退款」页生成机器人密钥，部署 AirsufeRefundBot（见该仓库 README），把机器人拉进支付商的群，管理员发 `/bind`；把支付商客服的 Telegram ID 填进处理人员名单。
 3. 用户前端和中间件更新到带退款入口的版本（中间件要先于前端，否则加密通道下新接口 404）。
 4. 定好流量阈值和冷静期后在后台打开开关。前台的退款宣传和条款里的退款条款跟着开关出现。

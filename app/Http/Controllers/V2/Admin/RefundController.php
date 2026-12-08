@@ -4,6 +4,7 @@ namespace App\Http\Controllers\V2\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\BillingDocument;
+use App\Models\RefundQr;
 use App\Models\RefundRequest;
 use App\Services\Refund\RefundException;
 use App\Services\Refund\RefundOperator;
@@ -53,6 +54,24 @@ class RefundController extends Controller
             return $this->fail([400, '退款单不存在']);
         }
         return $this->success($this->present($refund));
+    }
+
+    /**
+     * 用户上传的收款码。单独一个接口按需取（一张一两百 KB），详情和操作结果里只带 has_qr。
+     */
+    public function qr(Request $request)
+    {
+        $request->validate(['id' => 'required|integer|min:1']);
+        $qr = RefundQr::find((int) $request->input('id'));
+        if (!$qr) {
+            return $this->fail([400, '这笔退款没有收款码']);
+        }
+        return $this->success([
+            'data_url' => $qr->dataUrl(),
+            'width' => (int) $qr->width,
+            'height' => (int) $qr->height,
+            'uploaded_at' => (int) $qr->created_at,
+        ]);
     }
 
     public function claim(Request $request)

@@ -5,6 +5,7 @@ namespace App\Services\Refund;
 use App\Models\BillingDocument;
 use App\Models\Order;
 use App\Models\PaymentVerification;
+use App\Models\RefundQr;
 use App\Models\RefundRequest;
 use App\Models\User;
 use App\Services\PaymentEnforcement;
@@ -81,6 +82,9 @@ final class RefundPresenter
             'currency_symbol' => (string) admin_setting('currency_symbol', '¥'),
             'payment_name' => $refund->payment_name,
             'callback_no' => $refund->callback_no,
+            'api_trade_no' => $refund->api_trade_no,
+            // 收款码本身只在详情里给（RefundController::detail），列表只说有没有
+            'has_qr' => RefundQr::whereKey($refund->id)->exists(),
             'paid_at' => (int) $refund->paid_at,
             'requested_at' => (int) $refund->created_at,
             'claimed_at' => $refund->claimed_at ? (int) $refund->claimed_at : null,
@@ -144,7 +148,7 @@ final class RefundPresenter
     }
 
     /**
-     * 机器人发到群里的卡片：只有支付商退款用得上的付款信息。
+     * 机器人发到群里的卡片：只有支付商退款用得上的付款信息，和用户上传的收款码。
      *
      * 没有套餐、周期、用量、用户、退款原因、拒绝理由、佣金、核验结论；时间线也只留动作和处理人
      * （申请那一条的操作人是用户邮箱，这里去掉）。
@@ -177,7 +181,12 @@ final class RefundPresenter
             'status' => (string) $refund->status,
             'status_label' => RefundRequest::LABELS[$refund->status] ?? (string) $refund->status,
             'trade_no' => (string) $refund->trade_no,
+            // 支付商认的两个号：系统单号是它自己的交易号（回调里的 trade_no），接口单号是支付宝 / 微信侧的交易号
+            // （申请后向网关查，查到之前是 null）。我们的订单号对支付商没用，机器人不显示
             'callback_no' => $refund->callback_no,
+            'api_trade_no' => $refund->api_trade_no,
+            // 有收款码时机器人用 GET /refund-bot/qr?id= 取图，卡片以图片 + 说明文字的形式发出
+            'has_qr' => RefundQr::whereKey($refund->id)->exists(),
             'payment_name' => $refund->payment_name,
             // 要原路退回的金额，以及这笔订单当时在网关实付了多少（手续费不退时两者不同，支付商按前者做部分退款）
             'amount_cash' => (int) $refund->amount_cash,

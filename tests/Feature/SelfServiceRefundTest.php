@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Jobs\FetchRefundApiTradeNoJob;
 use App\Jobs\SendTelegramJob;
 use App\Models\BalanceLog;
 use App\Models\BillingDocument;
@@ -9,6 +10,7 @@ use App\Models\Order;
 use App\Models\OrderOpenState;
 use App\Models\Payment;
 use App\Models\PaymentVerification;
+use App\Models\RefundQr;
 use App\Models\Plan;
 use App\Models\RefundRequest;
 use App\Models\ServerGroup;
@@ -17,6 +19,7 @@ use App\Services\OrderService;
 use App\Services\PaymentEnforcement;
 use App\Services\Refund\RefundEligibility;
 use App\Services\Refund\RefundOperator;
+use App\Services\Refund\RefundQrImage;
 use App\Services\Refund\RefundQueue;
 use App\Services\Refund\RefundService;
 use App\Services\Refund\RefundSettings;
@@ -24,6 +27,7 @@ use App\Utils\Helper;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
@@ -53,7 +57,8 @@ class SelfServiceRefundTest extends TestCase
         Cache::forgetDriver('redis');
         app()->forgetScopedInstances();
         Cache::flush();
-        Bus::fake([SendTelegramJob::class]);
+        // 接口单号要向网关查单：单独测（test_api_trade_no_is_fetched_from_the_gateway），其余用例不发请求
+        Bus::fake([SendTelegramJob::class, FetchRefundApiTradeNoJob::class]);
         config(['v2board.email_verify_nudge_enable' => 0]);
         $group = new ServerGroup();
         $group->name = '基础';
@@ -91,6 +96,23 @@ class SelfServiceRefundTest extends TestCase
         ]);
         (new OrderService($order))->open();
         return $order->fresh();
+    }
+
+    /** 用户上传的收款码：一张 300×300 的 PNG（带透明，入库时会铺白底转成 JPEG） */
+    private function qrDataUrl(int $width = 300, int $height = 300): string
+    {
+        $image = imagecreatetruecolor($width, $height);
+        imagesavealpha($image, true);
+        imagefill($image, 0, 0, imagecolorallocatealpha($image, 0, 0, 0, 127));
+        imagefilledrectangle($image, 20, 20, 80, 80, imagecolorallocate($image, 0, 0, 0));
+        ob_start();
+        imagepng($image);
+        return 'data:image/png;base64,' . base64_encode((string) ob_get_clean());
+    }
+
+    private function qr(): RefundQrImage
+    {
+        return RefundQrImage::fromInput($this->qrDataUrl());
     }
 
     /** 让一张退款单的冷静期到点（代码里用的是 time()，没法靠 travel 推进时间） */
@@ -252,9 +274,18 @@ class SelfServiceRefundTest extends TestCase
             ->assertJsonPath('data.policy.window_hours', 48)
             ->assertJsonPath('data.policy.traffic_limit_bytes', self::GB)
             ->assertJsonPath('data.policy.cancel_minutes', 10)
+            ->assertJsonPath('data.qr_required', true)
             ->assertJsonPath('data.refund', null);
 
-        $refund = $this->postJson('/api/v1/user/refund/apply', ['trade_no' => $order->trade_no, 'reason' => 'too_slow', 'reason_text' => '晚上卡'])
+        // 有钱要原路退回：必须附收款码，图片打不开也不行；被拦下时账户不动
+        $this->postJson('/api/v1/user/refund/apply', ['trade_no' => $order->trade_no])->assertStatus(400)
+            ->assertJsonPath('data.reason', 'qr_required');
+        $this->postJson('/api/v1/user/refund/apply', ['trade_no' => $order->trade_no, 'qr_code' => 'data:image/png;base64,' . base64_encode('<svg/>')])
+            ->assertStatus(400)->assertJsonPath('data.reason', 'qr_invalid');
+        $this->assertSame($this->plan->id, (int) $user->fresh()->plan_id);
+        $this->assertSame(0, RefundRequest::count());
+
+        $refund = $this->postJson('/api/v1/user/refund/apply', ['trade_no' => $order->trade_no, 'reason' => 'too_slow', 'reason_text' => '晚上卡', 'qr_code' => $this->qrDataUrl()])
             ->assertStatus(200)
             ->assertJsonPath('data.status', 'pending')
             ->assertJsonPath('data.amount_total', 2000)
@@ -273,6 +304,12 @@ class SelfServiceRefundTest extends TestCase
         $this->assertSame(300 * 1048576, (int) $row->traffic_used);
         $this->assertSame('too_slow', $row->reason);
         $this->assertSame($this->plan->id, (int) $row->freeze_snapshot['plan_id']);
+        // 收款码重新编码成 JPEG 存下；接口单号交给队列去网关查
+        $qr = RefundQr::find($refund['id']);
+        $this->assertSame('image/jpeg', $qr->mime);
+        $this->assertSame([300, 300], [$qr->width, $qr->height]);
+        $this->assertSame(IMAGETYPE_JPEG, getimagesizefromstring($qr->binary())[2]);
+        Bus::assertDispatched(FetchRefundApiTradeNoJob::class, fn ($job) => $job->refundId === $refund['id']);
 
         // 处理期间：不能重复申请，也不能下新单
         $this->postJson('/api/v1/user/refund/apply', ['trade_no' => $order->trade_no])->assertStatus(400)
@@ -294,7 +331,7 @@ class SelfServiceRefundTest extends TestCase
             ->assertJsonPath('data.eligibility.eligible', true);
 
         // 重新申请，这次冷静期过了：页面上不再给撤销，硬去调接口也撤不掉
-        $again = ['id' => $this->coolOff((new RefundService())->request($user->fresh(), $order->fresh()))->id];
+        $again = ['id' => $this->coolOff((new RefundService())->request($user->fresh(), $order->fresh(), qr: $this->qr()))->id];
         $this->getJson('/api/v1/user/refund/check?trade_no=' . $order->trade_no)
             ->assertJsonPath('data.refund.status', 'pending')
             ->assertJsonPath('data.refund.can_cancel', false)
@@ -322,7 +359,7 @@ class SelfServiceRefundTest extends TestCase
         $renewal = $this->paidOrder($user, ['type' => Order::TYPE_RENEWAL]);
         $this->assertGreaterThan($before['expired_at'], $user->fresh()->expired_at);
 
-        (new RefundService())->request($user->fresh(), $renewal);
+        (new RefundService())->request($user->fresh(), $renewal, qr: $this->qr());
         $user->refresh();
         $this->assertEquals($before, $user->only(array_keys($before)), '续费退款：回到续费前的到期日，原来的套餐还在');
         $this->assertSame(30 * self::GB, (int) $user->u + (int) $user->d, '旧周期用掉的流量还在');
@@ -346,7 +383,7 @@ class SelfServiceRefundTest extends TestCase
         ]);
 
         $service = new RefundService();
-        $refund = $service->request($user->fresh(), $order);
+        $refund = $service->request($user->fresh(), $order, qr: $this->qr());
         $this->assertSame([2060, 1560, 60, 500], [$refund->amount_total, $refund->amount_cash, $refund->amount_handling, $refund->amount_balance]);
 
         $operator = RefundOperator::fromAdmin($this->staff());
@@ -394,7 +431,7 @@ class SelfServiceRefundTest extends TestCase
         $order = $this->paidOrder($user);
         $active = $user->fresh()->only(['plan_id', 'expired_at', 'transfer_enable', 'u', 'd']);
         $service = new RefundService();
-        $refund = $service->request($user->fresh(), $order);
+        $refund = $service->request($user->fresh(), $order, qr: $this->qr());
         $operator = RefundOperator::fromAdmin($this->staff());
 
         try {
@@ -413,7 +450,7 @@ class SelfServiceRefundTest extends TestCase
 
         // 被认领后用户不能再撤销
         $other = $this->user();
-        $refund2 = $service->request($other, $this->paidOrder($other));
+        $refund2 = $service->request($other, $this->paidOrder($other), qr: $this->qr());
         $service->claim($refund2, $operator);
         try {
             $service->cancel($other, $refund2);
@@ -445,7 +482,7 @@ class SelfServiceRefundTest extends TestCase
         $user = $this->user();
         $order = $this->paidOrder($user);
         $active = $user->fresh()->only(['plan_id', 'expired_at', 'transfer_enable', 'balance']);
-        $refund = $service->request($user->fresh(), $order);
+        $refund = $service->request($user->fresh(), $order, qr: $this->qr());
         $this->assertTrue($refund->canCancel());
         $refused(fn () => $service->complete($refund, $operator, 'GW-1'), 'claim_first');
         $this->assertSame(RefundRequest::STATUS_PENDING, $refund->fresh()->status);
@@ -464,7 +501,7 @@ class SelfServiceRefundTest extends TestCase
         // 冷静期过了：用户撤不了，这时确认已退款才被接受（不要求先认领）
         $second = $this->user();
         $secondOrder = $this->paidOrder($second);
-        $refund2 = $this->coolOff($service->request($second->fresh(), $secondOrder));
+        $refund2 = $this->coolOff($service->request($second->fresh(), $secondOrder, qr: $this->qr()));
         $this->assertFalse($refund2->canCancel());
         $refused(fn () => $service->cancel($second->fresh(), $refund2), 'cancel_locked');
         $this->assertNull($second->fresh()->plan_id, '撤不掉，套餐保持停用');
@@ -474,7 +511,7 @@ class SelfServiceRefundTest extends TestCase
         // 冷静期内被认领：撤销立刻关闭；之后释放回待处理也不会重新打开
         $third = $this->user();
         $thirdOrder = $this->paidOrder($third);
-        $refund3 = $service->claim($service->request($third->fresh(), $thirdOrder), $operator);
+        $refund3 = $service->claim($service->request($third->fresh(), $thirdOrder, qr: $this->qr()), $operator);
         $this->assertNotNull($refund3->locked_at);
         $refused(fn () => $service->cancel($third->fresh(), $refund3), 'state_conflict');
         $refund3 = $service->release($refund3, $operator);
@@ -485,7 +522,7 @@ class SelfServiceRefundTest extends TestCase
         // 冷静期设为 0：提交即交给支付商，从头就不能撤销
         admin_setting(['refund_cancel_minutes' => 0]);
         $fourth = $this->user();
-        $refund4 = $service->request($fourth->fresh(), $this->paidOrder($fourth));
+        $refund4 = $service->request($fourth->fresh(), $this->paidOrder($fourth), qr: $this->qr());
         $this->assertNotNull($refund4->locked_at);
         $this->assertFalse($refund4->canCancel());
         $refused(fn () => $service->cancel($fourth->fresh(), $refund4), 'cancel_locked');
@@ -499,7 +536,7 @@ class SelfServiceRefundTest extends TestCase
             'subject_type' => 'order', 'subject_id' => $order->id, 'user_id' => $user->id, 'payment_id' => $this->payment->id,
             'callback_no' => $order->callback_no, 'expected_amount' => 2000, 'verdict' => 'ok', 'gateway_status' => 1,
         ]);
-        (new RefundService())->request($user->fresh(), $order);
+        (new RefundService())->request($user->fresh(), $order, qr: $this->qr());
 
         // 工作人员已经在网关退了款、还没来得及点完成，退款回查先发现了：不封号
         $outcome = (new PaymentEnforcement())->enforce($row, '网关退款', fn (PaymentVerification $locked) => $locked->verdict = 'refunded', true);
@@ -529,7 +566,7 @@ class SelfServiceRefundTest extends TestCase
         $base = $this->sent()->count();   // 开通时的收据
         $service = new RefundService();
 
-        $refund = $service->request($user->fresh(), $order);
+        $refund = $service->request($user->fresh(), $order, qr: $this->qr());
         $this->assertCount($base + 1, $this->sent());
         $requested = $this->sent()->last()->getOriginalMessage();
         $this->assertSame($user->email, $requested->getTo()[0]->getAddress());
@@ -575,14 +612,14 @@ class SelfServiceRefundTest extends TestCase
         $service = new RefundService();
 
         $user = $this->user();
-        $refund = $service->request($user, $this->paidOrder($user));
+        $refund = $service->request($user, $this->paidOrder($user), qr: $this->qr());
         $service->reject($refund, $operator, 'custom', '已用流量接近上限且多设备同时在线');
         $mail = $this->sent()->last()->getOriginalMessage();
         $this->assertStringContainsString('已用流量接近上限且多设备同时在线', $mail->getHtmlBody());
         $this->assertCount(0, $mail->getAttachments());
 
         $other = $this->user();
-        $refund2 = $service->request($other, $this->paidOrder($other));
+        $refund2 = $service->request($other, $this->paidOrder($other), qr: $this->qr());
         $count = $this->sent()->count();
         $service->cancel($other, $refund2);
         $this->assertCount($count, $this->sent(), '用户自己撤销不再发邮件');
@@ -600,7 +637,7 @@ class SelfServiceRefundTest extends TestCase
         $order = $this->paidOrder($user);
         $keys = ['plan_id', 'expired_at', 'transfer_enable'];
         $active = $user->fresh()->only($keys);
-        $refund = $service->request($user->fresh(), $order);
+        $refund = $service->request($user->fresh(), $order, qr: $this->qr());
         $deadline = (int) $refund->cancel_until;
         $frozen = $user->fresh()->only($keys);
         $this->assertNotEquals($active, $frozen);
@@ -679,7 +716,7 @@ class SelfServiceRefundTest extends TestCase
 
         $user = $this->user();
         $order = $this->paidOrder($user);
-        $refund = $this->coolOff($service->request($user->fresh(), $order));
+        $refund = $this->coolOff($service->request($user->fresh(), $order, qr: $this->qr()));
         $card = $this->bot('GET', '/sync')->assertJsonCount(1, 'data.cards')->json('data.cards.0');
         $this->assertFalse($card['reissued']);
         $this->bot('POST', '/ack', ['id' => $refund->id, 'version' => $card['card_version'], 'chat_id' => -1001234567890, 'message_id' => 555])->assertStatus(200);
@@ -733,7 +770,7 @@ class SelfServiceRefundTest extends TestCase
 
         // 拒绝还没同步到群里就撤回了（卡片一直是待处理的样子）：接着用原来那张，不另发
         $second = $this->user();
-        $refund2 = $this->coolOff($service->request($second->fresh(), $this->paidOrder($second)));
+        $refund2 = $this->coolOff($service->request($second->fresh(), $this->paidOrder($second), qr: $this->qr()));
         $card2 = $this->bot('GET', '/sync')->assertJsonCount(1, 'data.cards')->json('data.cards.0');
         $this->bot('POST', '/ack', ['id' => $refund2->id, 'version' => $card2['card_version'], 'chat_id' => -1001234567890, 'message_id' => 888])->assertStatus(200);
         $reopened2 = $service->reopen($service->reject($refund2->fresh(), $operator, 'abuse'), $operator);
@@ -748,7 +785,7 @@ class SelfServiceRefundTest extends TestCase
 
         // 冷静期里被拒、撤回时冷静期已经过完：下一轮同步才第一次交给群，卡片上没有之前那段记录
         $third = $this->user();
-        $refund3 = $service->reject($service->request($third->fresh(), $this->paidOrder($third)), $operator, 'abuse');
+        $refund3 = $service->reject($service->request($third->fresh(), $this->paidOrder($third), qr: $this->qr()), $operator, 'abuse');
         $this->coolOff($refund3);
         $reopened3 = $service->reopen($refund3->fresh(), $operator);
         $this->assertNull($reopened3->locked_at);
@@ -768,7 +805,7 @@ class SelfServiceRefundTest extends TestCase
         // 拒绝之后用户又续了一单并已生效：再冻结会冲掉后面那一单
         $user = $this->user();
         $order = $this->paidOrder($user);
-        $refund = $service->reject($service->request($user->fresh(), $order), $operator, 'abuse');
+        $refund = $service->reject($service->request($user->fresh(), $order, qr: $this->qr()), $operator, 'abuse');
         $this->paidOrder($user->fresh(), ['type' => Order::TYPE_RENEWAL]);
         $state = $user->fresh()->only(['plan_id', 'expired_at', 'transfer_enable']);
         try {
@@ -782,7 +819,7 @@ class SelfServiceRefundTest extends TestCase
 
         // 账户已被封禁的也不撤回
         $banned = $this->user();
-        $refund2 = $service->reject($service->request($banned, $this->paidOrder($banned)), $operator, 'abuse');
+        $refund2 = $service->reject($service->request($banned, $this->paidOrder($banned), qr: $this->qr()), $operator, 'abuse');
         User::where('id', $banned->id)->update(['banned' => 1]);
         try {
             $service->reopen($refund2, $operator);
@@ -793,7 +830,7 @@ class SelfServiceRefundTest extends TestCase
 
         // 没被拒绝过的退款单谈不上撤回；用户自己撤销的也不能由管理员替他改回来
         $third = $this->user();
-        $refund3 = $service->request($third, $this->paidOrder($third));
+        $refund3 = $service->request($third, $this->paidOrder($third), qr: $this->qr());
         foreach ([$refund3, $service->cancel($third->fresh(), $refund3)] as $notRejected) {
             try {
                 $service->reopen($notRejected, $operator);
@@ -829,7 +866,7 @@ class SelfServiceRefundTest extends TestCase
         $staff = $this->user(['is_staff' => 1, 'telegram_id' => 900002]);
         $user = $this->user();
         $order = $this->paidOrder($user, ['handling_amount' => 60]);
-        $refund = (new RefundService())->request($user->fresh(), $order, 'not_working', '晚上连不上');
+        $refund = (new RefundService())->request($user->fresh(), $order, 'not_working', '晚上连不上', qr: $this->qr());
 
         // 没绑定通知群：不下发卡片
         $this->bot('GET', '/sync')->assertStatus(200)->assertJsonPath('data.cards', [])->assertJsonPath('data.settings.chat_id', null);
@@ -848,6 +885,7 @@ class SelfServiceRefundTest extends TestCase
         $this->bot('GET', '/pending', ['tg_id' => 900002])->assertStatus(200)->assertJsonPath('data.total', 0);
         $this->bot('POST', '/action', ['id' => $refund->id, 'action' => 'complete', 'tg_id' => 900002, 'tg_name' => '小周'])
             ->assertStatus(404)->assertJsonPath('error.reason', 'not_found');
+        $this->bot('GET', '/qr', ['id' => $refund->id])->assertStatus(404);
         $this->assertNull($refund->fresh()->locked_at);
         $this->assertTrue($refund->fresh()->canCancel());
 
@@ -862,6 +900,8 @@ class SelfServiceRefundTest extends TestCase
         $this->assertSame('pending', $card['status']);
         $this->assertSame(2060, $card['amount_cash']);
         $this->assertSame(2060, $card['amount_paid']);
+        $this->assertNull($card['api_trade_no']);
+        $this->assertTrue($card['has_qr']);
         $this->assertSame(1, $card['card_version']);
         $this->assertNull($card['tg_message_id']);
         $this->assertNotNull($refund->fresh()->locked_at);
@@ -876,6 +916,12 @@ class SelfServiceRefundTest extends TestCase
         foreach ([$this->plan->name, $user->email, '晚上连不上', 'not_working'] as $secret) {
             $this->assertStringNotContainsString($secret, $raw);
         }
+
+        // 收款码：机器人按 ID 取原图（JPEG），随卡片发进群
+        $image = $this->bot('GET', '/qr', ['id' => $refund->id])->assertStatus(200)->assertHeader('Content-Type', 'image/jpeg');
+        $this->assertSame(RefundQr::find($refund->id)->binary(), $image->getContent());
+        $this->bot('GET', '/qr', ['id' => 'x'])->assertStatus(404);
+        $this->bot('GET', '/qr', ['id' => $refund->id], 'wrong-token-0123456789abcdefghijklmnop')->assertStatus(401);
 
         // 交到群里之后用户撤不了
         try {
@@ -950,7 +996,7 @@ class SelfServiceRefundTest extends TestCase
         admin_setting(['refund_bot_token' => self::BOT_TOKEN, 'refund_operator_tg_ids' => '777001, 777002', 'refund_cancel_minutes' => 0]);
         $this->staff();
         $user = $this->user();
-        $refund = (new RefundService())->request($user, $this->paidOrder($user));
+        $refund = (new RefundService())->request($user, $this->paidOrder($user), qr: $this->qr());
 
         // 名单里的支付商客服：能处理退款，看不到也改不了退款规则
         $this->bot('POST', '/action', ['id' => $refund->id, 'action' => 'claim', 'tg_id' => 777001, 'tg_name' => '支付商客服'])->assertStatus(200);
@@ -992,7 +1038,7 @@ class SelfServiceRefundTest extends TestCase
         $operator = RefundOperator::fromAdmin($this->staff());
         $service = new RefundService();
         $user = $this->user();
-        $refund = $this->coolOff($service->request($user, $this->paidOrder($user)));
+        $refund = $this->coolOff($service->request($user, $this->paidOrder($user), qr: $this->qr()));
         $this->bot('GET', '/sync')->assertJsonCount(1, 'data.cards');
         $this->bot('POST', '/ack', ['id' => $refund->id, 'version' => 1, 'chat_id' => -100555, 'message_id' => 42]);
         $this->bot('GET', '/sync')->assertJsonPath('data.cards', [])->assertJsonPath('data.reminders', []);
@@ -1022,16 +1068,18 @@ class SelfServiceRefundTest extends TestCase
 
         // 冷静期内用户自己撤销：支付商从头到尾没见过这张单
         $changedMind = $this->user();
-        $withdrawn = $service->request($changedMind, $this->paidOrder($changedMind));
+        $withdrawn = $service->request($changedMind, $this->paidOrder($changedMind), qr: $this->qr());
         $service->cancel($changedMind, $withdrawn);
         // 冷静期内商户在后台驳回：同样不进群
         $denied = $this->user();
-        $rejected = $service->request($denied, $this->paidOrder($denied));
+        $rejected = $service->request($denied, $this->paidOrder($denied), qr: $this->qr());
         $service->reject($rejected, $operator, 'abuse');
         // 纯余额支付：没有支付商的事，冷静期过了也不进群，留在后台处理
         $balanceUser = $this->user();
+        // （也不用上传收款码：没有要支付商退的钱）
         $balanceOnly = $this->coolOff($service->request($balanceUser, $this->paidOrder($balanceUser, ['total_amount' => 0, 'balance_amount' => 2000])));
         $this->assertSame(0, (int) $balanceOnly->amount_cash);
+        $this->assertNull(RefundQr::find($balanceOnly->id));
 
         $this->bot('GET', '/sync')->assertStatus(200)->assertJsonPath('data.cards', []);
         $this->bot('GET', '/pending', ['tg_id' => 900001])->assertJsonPath('data.total', 0);
@@ -1047,9 +1095,90 @@ class SelfServiceRefundTest extends TestCase
 
         // 冷静期内被管理员在后台认领的单：撤销已关闭，于是照常进群，卡片上写着谁在处理
         $claimedUser = $this->user();
-        $claimed = $service->claim($service->request($claimedUser, $this->paidOrder($claimedUser)), $operator);
+        $claimed = $service->claim($service->request($claimedUser, $this->paidOrder($claimedUser), qr: $this->qr()), $operator);
         $this->bot('GET', '/sync')->assertJsonCount(1, 'data.cards')
             ->assertJsonPath('data.cards.0.id', $claimed->id)->assertJsonPath('data.cards.0.status', 'processing');
+    }
+
+    // ───────────────────────── 收款码与接口单号 ─────────────────────────
+
+    public function test_qr_image_is_normalised_to_a_white_jpeg_within_bounds(): void
+    {
+        // 透明 PNG 铺白底（Telegram 会把透明处显示成黑色，黑底上的二维码扫不出来）
+        $image = RefundQrImage::fromInput($this->qrDataUrl());
+        $decoded = imagecreatefromstring($image->bytes);
+        $this->assertSame([255, 255, 255], array_values(array_slice(imagecolorsforindex($decoded, imagecolorat($decoded, 250, 250)), 0, 3)));
+        $dark = imagecolorsforindex($decoded, imagecolorat($decoded, 50, 50));
+        $this->assertLessThan(40, $dark['red']);
+
+        // 长边压到 1600 以内，比例不变；裸 base64 也认
+        $big = RefundQrImage::fromInput(substr($this->qrDataUrl(2000, 1000), strlen('data:image/png;base64,')));
+        $this->assertSame([1600, 800], [$big->width, $big->height]);
+        $this->assertSame([1600, 800], array_slice(getimagesizefromstring($big->bytes), 0, 2));
+
+        $this->assertNull(RefundQrImage::fromInput(null));
+        $this->assertNull(RefundQrImage::fromInput('  '));
+        foreach ([
+            'data:text/plain;base64,' . base64_encode('hello'),
+            'data:image/png;base64,***',
+            'data:image/gif;base64,' . base64_encode(base64_decode('R0lGODlhAQABAAAAACw=')),
+            $this->qrDataUrl(100, 400),   // 短边太小，扫不出来
+        ] as $bad) {
+            try {
+                RefundQrImage::fromInput($bad);
+                $this->fail('应当拒收：' . substr($bad, 0, 40));
+            } catch (\App\Services\Refund\RefundException $e) {
+                $this->assertSame('qr_invalid', $e->reason);
+            }
+        }
+    }
+
+    public function test_api_trade_no_is_fetched_from_the_gateway_and_refreshes_the_card(): void
+    {
+        admin_setting(['refund_bot_token' => self::BOT_TOKEN, 'refund_tg_chat_id' => '-100555', 'refund_cancel_minutes' => 0]);
+        $this->staff();
+        $user = $this->user();
+        $order = $this->paidOrder($user);
+        $refund = (new RefundService())->request($user->fresh(), $order, qr: $this->qr());
+        $card = $this->bot('GET', '/sync')->assertJsonCount(1, 'data.cards')->json('data.cards.0');
+        $this->assertNull($card['api_trade_no']);
+        $this->bot('POST', '/ack', ['id' => $refund->id, 'version' => $card['card_version'], 'chat_id' => -100555, 'message_id' => 9])->assertStatus(200);
+
+        // 网关的回答按用例切换（Http::fake 叠加时先注册的优先，所以用一个闭包）
+        $gateway = fn () => Http::response('', 502);
+        Http::fake(['gateway.test/*' => function () use (&$gateway) {
+            return $gateway();
+        }]);
+
+        // 网关临时出错：不写、不抛（队列稍后重试）
+        (new FetchRefundApiTradeNoJob($refund->id))->handle();
+        $this->assertNull($refund->fresh()->api_trade_no);
+
+        // 查到了：写进退款单，卡片版本前进，机器人下一轮把接口单号补到群里那条消息上
+        $gateway = fn () => Http::response([
+            'code' => 1, 'trade_no' => $order->callback_no, 'out_trade_no' => 'S1', 'api_trade_no' => 'P2130020261208123456',
+            'type' => 'alipay', 'money' => '20.00', 'status' => 1,
+        ]);
+        (new FetchRefundApiTradeNoJob($refund->id))->handle();
+        $fresh = $refund->fresh();
+        $this->assertSame('P2130020261208123456', $fresh->api_trade_no);
+        $this->assertSame((int) $card['card_version'] + 1, (int) $fresh->card_version);
+        $this->bot('GET', '/sync')->assertJsonCount(1, 'data.cards')
+            ->assertJsonPath('data.cards.0.api_trade_no', 'P2130020261208123456')
+            ->assertJsonPath('data.cards.0.tg_message_id', 9);
+        Http::assertSent(fn ($request) => str_contains($request->url(), 'act=order') && $request['trade_no'] === $order->callback_no);
+
+        // 查到之后不再查；群里可以按接口单号查单
+        $gateway = fn () => throw new \RuntimeException('不该再查');
+        (new FetchRefundApiTradeNoJob($refund->id))->handle();
+        $this->bot('GET', '/lookup', ['tg_id' => 900001, 'q' => 'P2130020261208123456'])->assertJsonPath('data.cards.0.id', $refund->id);
+
+        // 网关不回这个字段（老版本易支付）：放弃，不影响退款
+        $other = $this->user();
+        $second = (new RefundService())->request($other->fresh(), $this->paidOrder($other), qr: $this->qr());
+        $gateway = fn () => Http::response(['code' => 1, 'money' => '20.00', 'status' => 1]);
+        (new FetchRefundApiTradeNoJob($second->id))->handle();
+        $this->assertNull($second->fresh()->api_trade_no);
     }
 
     // ───────────────────────── 后台 ─────────────────────────
@@ -1059,7 +1188,7 @@ class SelfServiceRefundTest extends TestCase
         $admin = $this->staff();
         $user = $this->user();
         $order = $this->paidOrder($user);
-        $refund = (new RefundService())->request($user->fresh(), $order);
+        $refund = (new RefundService())->request($user->fresh(), $order, qr: $this->qr());
 
         Sanctum::actingAs($user);
         $this->postJson($this->adminPath('/refund/fetch'))->assertStatus(403);
@@ -1076,13 +1205,20 @@ class SelfServiceRefundTest extends TestCase
         $this->assertEqualsWithDelta(time() + 600, $list['data'][0]['cancel_until'], 5);
         $this->assertSame(1, $this->postJson($this->adminPath('/refund/fetch'), ['keyword' => $user->email])->json('total'));
         $this->assertSame(0, $this->postJson($this->adminPath('/refund/fetch'), ['keyword' => 'nobody@nowhere'])->json('total'));
+        $this->assertSame(1, $this->postJson($this->adminPath('/refund/fetch'), ['keyword' => $order->callback_no])->json('total'));
         $this->assertSame(0, $this->postJson($this->adminPath('/refund/fetch'), ['status' => 'refunded'])->json('total'));
 
         $this->getJson($this->adminPath('/refund/stats'))->assertStatus(200)
             ->assertJsonPath('data.pending_count', 1)->assertJsonPath('data.pending_amount', 2000);
         $this->getJson($this->adminPath('/refund/detail?id=' . $refund->id))->assertStatus(200)
             ->assertJsonPath('data.document.doc_no', $refund->refund_no)
-            ->assertJsonPath('data.timeline.0.action', 'requested');
+            ->assertJsonPath('data.timeline.0.action', 'requested')
+            ->assertJsonPath('data.has_qr', true)
+            ->assertJsonPath('data.api_trade_no', null);
+        // 收款码按需单独取
+        $this->assertStringStartsWith('data:image/jpeg;base64,', $this->getJson($this->adminPath('/refund/qr?id=' . $refund->id))
+            ->assertStatus(200)->assertJsonPath('data.width', 300)->json('data.data_url'));
+        $this->getJson($this->adminPath('/refund/qr?id=999999'))->assertStatus(400);
 
         // 设置：保存后立刻生效；密钥只在生成时返回一次
         $this->getJson($this->adminPath('/refund/config'))->assertStatus(200)

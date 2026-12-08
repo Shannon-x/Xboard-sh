@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\V2\RefundBot;
 
 use App\Http\Controllers\Controller;
+use App\Models\RefundQr;
 use App\Models\RefundRequest;
 use App\Services\Refund\RefundException;
 use App\Services\Refund\RefundOperator;
@@ -12,6 +13,7 @@ use App\Services\Refund\RefundService;
 use App\Services\Refund\RefundSettings;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 
@@ -22,7 +24,7 @@ use Illuminate\Support\Facades\Validator;
  * 所以机器人重启、换机器、甚至同时跑两个，都不会丢单或重复处理（重复只会多编辑一次同一条消息）。
  *
  * 群是发给支付商的，所以这里有两条硬规矩：
- *   1. 卡片只给付款信息（RefundPresenter::groupCard）：订单号、交易号、金额。套餐、用量、用户、原因都不下发。
+ *   1. 卡片只给付款信息（RefundPresenter::groupCard）：交易号、金额、用户的收款码。套餐、用量、用户、原因都不下发。
  *   2. 只给群里看得到的单（RefundRequest::forGroup）：冷静期里用户还能撤销的申请，群里查不到也点不了。
  * 群里的人能做的只有认领 / 释放 / 确认已退款；拒绝是商户自己的决定，只在后台做。
  * 退款规则和统计属于业务信息，只有面板管理员能通过机器人查看和修改。
@@ -166,6 +168,24 @@ class BotController extends Controller
             return $this->ok(['cards' => $refund ? [RefundPresenter::groupCard($refund)] : []]);
         }
         return $this->ok(['cards' => RefundPresenter::groupCards(RefundQueue::lookup((string) $request->input('q', '')))]);
+    }
+
+    /**
+     * 卡片上的收款码图片（JPEG 原始字节）。只给群里看得到的单，和卡片同一道门槛。
+     * 机器人发卡片时取一次，以图片 + 说明文字的形式发进群。
+     */
+    public function qr(Request $request): Response|JsonResponse
+    {
+        $id = (string) $request->input('id', '');
+        $refund = ctype_digit($id) ? RefundRequest::forGroup()->find((int) $id) : null;
+        $qr = $refund ? RefundQr::find($refund->id) : null;
+        if (!$qr) {
+            return $this->error('not_found', '这笔退款没有收款码', 404);
+        }
+        return response($qr->binary(), 200, [
+            'Content-Type' => $qr->mime,
+            'Cache-Control' => 'no-store',
+        ]);
     }
 
     /** /stats：含拒绝、撤销等业务数字，只给面板管理员（机器人只在私聊里回） */

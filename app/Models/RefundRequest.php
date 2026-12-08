@@ -5,6 +5,7 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 
 /**
  * 自助退款单，见 App\Services\Refund\RefundService。
@@ -26,6 +27,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property int|null $payment_id
  * @property string|null $payment_name
  * @property string|null $callback_no
+ * @property string|null $api_trade_no
  * @property int $order_type
  * @property string|null $period
  * @property int|null $plan_id
@@ -144,6 +146,12 @@ class RefundRequest extends Model
     public function order(): BelongsTo
     {
         return $this->belongsTo(Order::class, 'order_id');
+    }
+
+    /** 用户申请时上传的收款码 */
+    public function qr(): HasOne
+    {
+        return $this->hasOne(RefundQr::class, 'refund_id');
     }
 
     public function isOpen(): bool

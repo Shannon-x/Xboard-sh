@@ -9,6 +9,7 @@ use App\Models\User;
 use App\Services\Refund\RefundEligibility;
 use App\Services\Refund\RefundException;
 use App\Services\Refund\RefundPresenter;
+use App\Services\Refund\RefundQrImage;
 use App\Services\Refund\RefundService;
 use App\Services\Refund\RefundSettings;
 use Illuminate\Http\Request;
@@ -17,6 +18,7 @@ use Illuminate\Http\Request;
  * 用户端自助退款：查资格、申请、撤销、我的退款单。
  *
  * 申请成功那一刻套餐就停用（账户恢复到这张订单开通前），前端在确认框里必须把这一点说清楚。
+ * 有钱要原路退回时必须上传支付宝 / 微信收款码（check 返回的 qr_required），图会随卡片发给支付商。
  * 撤销只在冷静期内有效（policy.cancel_minutes；退款单的 can_cancel / cancel_until）：过了就交给支付渠道，不能撤销。
  */
 class RefundController extends Controller
@@ -41,6 +43,8 @@ class RefundController extends Controller
         'payment_abnormal' => '这笔付款正在核对中，暂时不能退款，请联系客服',
         'traffic_exceeded' => '付款后使用的流量已超过可退款的上限',
         'cancel_locked' => '这笔退款已经提交给支付渠道处理，不能撤销了',
+        'qr_required' => '请上传您的支付宝或微信收款码',
+        'qr_invalid' => '收款码图片无法识别，请换一张清晰的截图',
     ];
 
     /**
@@ -57,9 +61,12 @@ class RefundController extends Controller
         }
         $settings = RefundSettings::fromSettings();
         $refund = RefundRequest::where('order_id', $order->id)->orderByDesc('id')->first();
+        $eligibility = RefundEligibility::check($user, $order, $settings);
         return $this->success([
             'policy' => $settings->policy(),
-            'eligibility' => RefundEligibility::check($user, $order, $settings),
+            'eligibility' => $eligibility,
+            // 有钱要原路退回时，申请必须附支付宝 / 微信收款码（apply 的 qr_code）；纯余额支付的不用
+            'qr_required' => (int) $eligibility['amount_cash'] > 0,
             'refund' => $refund ? RefundPresenter::forUser($refund) : null,
         ]);
     }
@@ -77,6 +84,8 @@ class RefundController extends Controller
             'trade_no' => 'required|string|max:64',
             'reason' => 'nullable|string|in:' . implode(',', RefundRequest::REASONS),
             'reason_text' => 'nullable|string|max:500',
+            // 收款码：data URL（data:image/jpeg;base64,…）。前端先压缩到几百 KB 以内再传
+            'qr_code' => 'nullable|string|max:' . (intdiv(RefundQrImage::MAX_INPUT_BYTES, 3) * 4 + 64),
         ]);
         $user = User::findOrFail($request->user()->id);
         $order = Order::where('trade_no', (string) $request->input('trade_no'))->where('user_id', $user->id)->first();
@@ -84,7 +93,9 @@ class RefundController extends Controller
             return $this->fail([400, __('Order does not exist')]);
         }
         try {
-            $refund = (new RefundService())->request($user, $order, $request->input('reason'), $request->input('reason_text'));
+            // 解码、重新编码图片在事务外做，不占着订单和用户的行锁
+            $qr = RefundQrImage::fromInput($request->input('qr_code'));
+            $refund = (new RefundService())->request($user, $order, $request->input('reason'), $request->input('reason_text'), $qr);
         } catch (RefundException $e) {
             return $this->refused($e);
         }

@@ -252,6 +252,7 @@ class AdminRoute
                 $router->any('/fetch', [RefundController::class, 'fetch']);
                 $router->get('/stats', [RefundController::class, 'stats']);
                 $router->get('/detail', [RefundController::class, 'detail']);
+                $router->get('/qr', [RefundController::class, 'qr']);
                 $router->post('/claim', [RefundController::class, 'claim']);
                 $router->post('/release', [RefundController::class, 'release']);
                 $router->post('/complete', [RefundController::class, 'complete']);

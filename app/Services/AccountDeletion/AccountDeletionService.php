@@ -409,7 +409,8 @@ final class AccountDeletionService
             'deletion_due_at' => null,
             'account_deleted_at' => $now,
         ]);
-        foreach (['email_verify_token', 'email_verify_code', 'email_verify_pending_email'] as $column) {
+        // 占位邮箱没有验证这回事：清掉验证状态，后台列表不再显示「待验证」（原来的验证时间已记在存档里）
+        foreach (['email_verify_token', 'email_verify_code', 'email_verify_pending_email', 'email_verify_started_at', 'email_verified_at', 'email_verify_source', 'email_verify_reminded_at'] as $column) {
             if (Schema::hasColumn('v2_user', $column)) {
                 $user->setAttribute($column, null);
             }

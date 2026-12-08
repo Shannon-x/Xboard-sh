@@ -301,7 +301,7 @@ class AccountDeletionTest extends TestCase
     public function test_due_request_is_executed_automatically_with_evidence_kept(): void
     {
         $inviter = $this->user();
-        $user = $this->subscriber(['balance' => 300, 'commission_balance' => 150, 'telegram_id' => 7788, 'invite_user_id' => $inviter->id]);
+        $user = $this->subscriber(['balance' => 300, 'commission_balance' => 150, 'telegram_id' => 7788, 'invite_user_id' => $inviter->id, 'email_verify_started_at' => time() - 3600]);
         $email = $user->email;
         $order = Order::where('user_id', $user->id)->firstOrFail();
         $invitee = $this->user(['invite_user_id' => $user->id]);
@@ -348,6 +348,7 @@ class AccountDeletionTest extends TestCase
         $this->assertNull($user->deletion_due_at);
         $this->assertTrue($user->banned);
         $this->assertNull($user->telegram_id);
+        $this->assertNull($user->email_verify_started_at, '占位邮箱不该显示成「待验证」');
         $this->assertSame(0, (int) $user->balance);
         $this->assertSame(0, (int) $user->commission_balance);
         $this->assertFalse(Hash::check(self::PASSWORD, $user->password));

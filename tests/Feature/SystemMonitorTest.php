@@ -413,6 +413,17 @@ class SystemMonitorTest extends TestCase
         $this->assertSame('failed', $failed['status']);
     }
 
+    public function test_a_newly_added_command_is_judged_from_when_it_first_appears(): void
+    {
+        // 巡检早就开始记录了；新版本带来一条每小时 :17 跑的新命令，11:45 上线时还没有任何运行记录
+        Cache::forever(ScheduleTracker::SINCE, mktime(0, 0, 0, 5, 1, 2026));
+        $row = fn (int $now) => collect(ScheduleTracker::statuses(app(Schedule::class), $now))->keyBy('command')['account:process-deletions'];
+
+        $this->assertSame('never', $row(mktime(11, 45, 0, 6, 1, 2026))['status'], '上线前那个 11:17 不算它没跑');
+        $this->assertSame('never', $row(mktime(12, 18, 0, 6, 1, 2026))['status'], '12:17 刚到点，还在宽限内');
+        $this->assertSame('overdue', $row(mktime(12, 30, 0, 6, 1, 2026))['status'], '12:17 过了宽限还没启动，照常报');
+    }
+
     public function test_daily_command_is_judged_against_its_own_time(): void
     {
         $event = $this->event('payment:purge-banned'); // 每天 4:30

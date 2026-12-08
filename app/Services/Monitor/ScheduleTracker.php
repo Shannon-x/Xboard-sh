@@ -27,6 +27,8 @@ final class ScheduleTracker
     private const PREFIX = 'monitor:schedule:';
     /** 第一次开始记录的时间：之前没有记录的命令从这一刻起算，刚上线不会全标成「没按时跑」 */
     public const SINCE = 'monitor:schedule:since';
+    /** 某条命令第一次出现在调度里的时间（还没跑过的新命令从这一刻起算，不拿上线前那个整点判它「没按时跑」） */
+    private const SEEN = 'monitor:schedule:seen:';
 
     /** 仪表盘上显示的中文名；没列的显示命令名 */
     public const LABELS = [
@@ -149,9 +151,25 @@ final class ScheduleTracker
                 continue;
             }
             [$name, $args] = $parsed;
-            $rows[] = self::status($event, $name, $args, self::record($name), $since, $now, $grace);
+            $record = self::record($name);
+            $rows[] = self::status($event, $name, $args, $record, $record === null ? self::firstSeen($name, $since, $now) : $since, $now, $grace);
         }
         return $rows;
+    }
+
+    /**
+     * 还没有任何运行记录的命令从哪一刻起算。全局的 SINCE 是巡检第一次运行的时间，新版本里新加的定时任务
+     * 拿它算的话，上线前那个整点就会被判成「到点没启动」（2026-12-08 account:process-deletions 刚上线就报了一次）。
+     * 第一次在调度里看到它时记下时间，之后照常判断：到下一个点还没启动才算没按时跑。
+     */
+    private static function firstSeen(string $name, int $since, int $now): int
+    {
+        try {
+            Cache::add(self::SEEN . $name, $now);
+            return max($since, (int) (Cache::get(self::SEEN . $name) ?: $now));
+        } catch (\Throwable) {
+            return $since;
+        }
     }
 
     /** @param array<string, mixed>|null $record */

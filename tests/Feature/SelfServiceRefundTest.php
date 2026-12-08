@@ -31,8 +31,9 @@ use Tests\TestCase;
 /**
  * 自助退款：付款后限时、限流量的全额退款。
  *
- * 申请即停用套餐（账户回到这张订单开通前），拒绝 / 撤销时恢复；工作人员在后台或 Telegram 群里确认后
- * 订单作废、余额部分退回、佣金收回；官方退款不触发「网关退款自动封号」。
+ * 申请即停用套餐（账户回到这张订单开通前），拒绝 / 撤销时恢复；冷静期过后申请发到支付商所在的
+ * Telegram 群（只带订单号、交易号、金额），那一刻起用户不能再撤销；确认已退款后订单作废、余额部分
+ * 退回、佣金收回；官方退款不触发「网关退款自动封号」。
  */
 class SelfServiceRefundTest extends TestCase
 {
@@ -90,6 +91,13 @@ class SelfServiceRefundTest extends TestCase
         ]);
         (new OrderService($order))->open();
         return $order->fresh();
+    }
+
+    /** 让一张退款单的冷静期到点（代码里用的是 time()，没法靠 travel 推进时间） */
+    private function coolOff(RefundRequest $refund): RefundRequest
+    {
+        RefundRequest::where('id', $refund->id)->update(['cancel_until' => time() - 1]);
+        return $refund->fresh();
     }
 
     private function staff(array $attributes = []): User
@@ -212,6 +220,22 @@ class SelfServiceRefundTest extends TestCase
         $this->assertTrue(RefundEligibility::check($renewUser->fresh(), $renewal)['eligible']);
     }
 
+    public function test_guest_config_advertises_the_policy_only_while_the_feature_is_on(): void
+    {
+        $this->getJson('/api/v1/guest/comm/config')->assertStatus(200)
+            ->assertJsonPath('data.refund_enable', 1)
+            ->assertJsonPath('data.refund_window_hours', 48)
+            ->assertJsonPath('data.refund_traffic_limit_bytes', self::GB)
+            ->assertJsonPath('data.refund_max_per_user', 1)
+            ->assertJsonPath('data.refund_order_types', [1]);
+
+        // 关掉之后只剩开关：前台不再宣传，也拿不到条件数字
+        admin_setting(['refund_enable' => 0]);
+        $this->getJson('/api/v1/guest/comm/config')->assertStatus(200)
+            ->assertJsonPath('data.refund_enable', 0)
+            ->assertJsonMissingPath('data.refund_window_hours');
+    }
+
     // ───────────────────────── 用户端：申请 / 撤销 ─────────────────────────
 
     public function test_user_applies_plan_is_frozen_and_cancelling_restores_it(): void
@@ -227,6 +251,7 @@ class SelfServiceRefundTest extends TestCase
             ->assertJsonPath('data.eligibility.eligible', true)
             ->assertJsonPath('data.policy.window_hours', 48)
             ->assertJsonPath('data.policy.traffic_limit_bytes', self::GB)
+            ->assertJsonPath('data.policy.cancel_minutes', 10)
             ->assertJsonPath('data.refund', null);
 
         $refund = $this->postJson('/api/v1/user/refund/apply', ['trade_no' => $order->trade_no, 'reason' => 'too_slow', 'reason_text' => '晚上卡'])
@@ -236,6 +261,8 @@ class SelfServiceRefundTest extends TestCase
             ->assertJsonPath('data.can_cancel', true)
             ->json('data');
         $this->assertStringStartsWith('RF-', $refund['refund_no']);
+        // 冷静期 10 分钟：这之前可以自己撤销
+        $this->assertEqualsWithDelta(time() + 600, $refund['cancel_until'], 5);
 
         // 冻结：套餐停用，订单保持「已完成」直到工作人员确认
         $user->refresh();
@@ -265,6 +292,17 @@ class SelfServiceRefundTest extends TestCase
         $this->assertEquals($active, $user->fresh()->only(array_keys($active)));
         $this->getJson('/api/v1/user/refund/check?trade_no=' . $order->trade_no)
             ->assertJsonPath('data.eligibility.eligible', true);
+
+        // 重新申请，这次冷静期过了：页面上不再给撤销，硬去调接口也撤不掉
+        $again = ['id' => $this->coolOff((new RefundService())->request($user->fresh(), $order->fresh()))->id];
+        $this->getJson('/api/v1/user/refund/check?trade_no=' . $order->trade_no)
+            ->assertJsonPath('data.refund.status', 'pending')
+            ->assertJsonPath('data.refund.can_cancel', false)
+            ->assertJsonPath('data.refund.cancel_until', null);
+        $this->postJson('/api/v1/user/refund/cancel', ['id' => $again['id']])->assertStatus(400)
+            ->assertJsonPath('data.reason', 'cancel_locked');
+        $this->assertSame('pending', RefundRequest::find($again['id'])->status);
+        $this->assertNull($user->fresh()->plan_id, '撤不掉，套餐保持停用');
 
         // 别人的订单 / 退款单碰不到
         Sanctum::actingAs($this->user());
@@ -385,6 +423,74 @@ class SelfServiceRefundTest extends TestCase
         }
     }
 
+    /**
+     * 「用户撤销了，钱却照退」是纯损失，所以撤销和退款互斥：用户还能撤销的时候谁都不能确认已退款，
+     * 撤销通道一关（冷静期过了 / 被认领了）用户就撤不了。
+     */
+    public function test_cancelling_and_refunding_are_mutually_exclusive(): void
+    {
+        $operator = RefundOperator::fromAdmin($this->staff());
+        $service = new RefundService();
+        $refused = function (callable $do, string $reason): \App\Services\Refund\RefundException {
+            try {
+                $do();
+            } catch (\App\Services\Refund\RefundException $e) {
+                $this->assertSame($reason, $e->reason);
+                return $e;
+            }
+            $this->fail('应该被拒绝：' . $reason);
+        };
+
+        // 冷静期内：用户能撤销，所以不能确认已退款
+        $user = $this->user();
+        $order = $this->paidOrder($user);
+        $active = $user->fresh()->only(['plan_id', 'expired_at', 'transfer_enable', 'balance']);
+        $refund = $service->request($user->fresh(), $order);
+        $this->assertTrue($refund->canCancel());
+        $refused(fn () => $service->complete($refund, $operator, 'GW-1'), 'claim_first');
+        $this->assertSame(RefundRequest::STATUS_PENDING, $refund->fresh()->status);
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $order->fresh()->status);
+
+        // 用户撤销了：之后认领、确认都会被挡住，订单和套餐原样
+        $service->cancel($user->fresh(), $refund);
+        foreach ([fn () => $service->claim($refund, $operator), fn () => $service->complete($refund, $operator, 'GW-1')] as $late) {
+            $this->assertStringContainsString('已撤销', $refused($late, 'state_conflict')->getMessage());
+        }
+        $this->assertSame(RefundRequest::STATUS_CANCELLED, $refund->fresh()->status);
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $order->fresh()->status);
+        $this->assertEquals($active, $user->fresh()->only(array_keys($active)));
+        $this->assertFalse(RefundRequest::isOfficialFor((int) $order->id));
+
+        // 冷静期过了：用户撤不了，这时确认已退款才被接受（不要求先认领）
+        $second = $this->user();
+        $secondOrder = $this->paidOrder($second);
+        $refund2 = $this->coolOff($service->request($second->fresh(), $secondOrder));
+        $this->assertFalse($refund2->canCancel());
+        $refused(fn () => $service->cancel($second->fresh(), $refund2), 'cancel_locked');
+        $this->assertNull($second->fresh()->plan_id, '撤不掉，套餐保持停用');
+        $this->assertSame(RefundRequest::STATUS_REFUNDED, $service->complete($refund2, $operator, 'GW-2')->status);
+        $this->assertSame(Order::STATUS_CANCELLED, (int) $secondOrder->fresh()->status);
+
+        // 冷静期内被认领：撤销立刻关闭；之后释放回待处理也不会重新打开
+        $third = $this->user();
+        $thirdOrder = $this->paidOrder($third);
+        $refund3 = $service->claim($service->request($third->fresh(), $thirdOrder), $operator);
+        $this->assertNotNull($refund3->locked_at);
+        $refused(fn () => $service->cancel($third->fresh(), $refund3), 'state_conflict');
+        $refund3 = $service->release($refund3, $operator);
+        $this->assertSame(RefundRequest::STATUS_PENDING, $refund3->status);
+        $refused(fn () => $service->cancel($third->fresh(), $refund3), 'cancel_locked');
+        $this->assertSame(RefundRequest::STATUS_REFUNDED, $service->complete($refund3, $operator, 'GW-3')->status);
+
+        // 冷静期设为 0：提交即交给支付商，从头就不能撤销
+        admin_setting(['refund_cancel_minutes' => 0]);
+        $fourth = $this->user();
+        $refund4 = $service->request($fourth->fresh(), $this->paidOrder($fourth));
+        $this->assertNotNull($refund4->locked_at);
+        $this->assertFalse($refund4->canCancel());
+        $refused(fn () => $service->cancel($fourth->fresh(), $refund4), 'cancel_locked');
+    }
+
     public function test_official_refund_is_not_treated_as_a_chargeback(): void
     {
         $user = $this->user();
@@ -429,6 +535,8 @@ class SelfServiceRefundTest extends TestCase
         $this->assertSame($user->email, $requested->getTo()[0]->getAddress());
         $this->assertStringContainsString($refund->refund_no, $requested->getSubject());
         $this->assertStringContainsString('¥20.00', $requested->getHtmlBody());
+        // 邮件里写明撤销的截止时间，过了就交给支付渠道
+        $this->assertStringContainsString(date('Y-m-d H:i', (int) $refund->cancel_until) . ' 之前到订单页撤销申请', $requested->getHtmlBody());
 
         $doc = BillingDocument::where('refund_id', $refund->id)->first();
         $this->assertNotNull($doc);
@@ -436,7 +544,8 @@ class SelfServiceRefundTest extends TestCase
         $this->assertSame($refund->refund_no, $doc->doc_no);
         $this->assertSame('pending', $doc->statusFor($user));
 
-        $refund = $service->complete($refund, RefundOperator::fromAdmin($this->staff()));
+        $staff = RefundOperator::fromAdmin($this->staff());
+        $refund = $service->complete($service->claim($refund, $staff), $staff);
         $this->assertCount($base + 2, $this->sent());
         $done = $this->sent()->last()->getOriginalMessage();
         $this->assertStringContainsString($refund->refund_no, $done->getSubject());
@@ -494,14 +603,18 @@ class SelfServiceRefundTest extends TestCase
         $this->bot('GET', '/sync')->assertStatus(200)->assertJsonPath('data.cards', []);
     }
 
-    public function test_bot_syncs_cards_and_staff_handle_them_from_the_group(): void
+    /**
+     * 群是发给支付商的：冷静期内（用户还能撤销）群里看不到这张单；到点后第一条消息就带订单号和交易号，
+     * 但不带套餐、用户、用量、原因这些业务信息；从交到群里那一刻起用户不能撤销。
+     */
+    public function test_bot_hands_the_order_to_the_group_after_the_cooling_off_with_payment_details_only(): void
     {
         admin_setting(['refund_bot_token' => self::BOT_TOKEN]);
         $admin = $this->staff();
         $staff = $this->user(['is_staff' => 1, 'telegram_id' => 900002]);
         $user = $this->user();
-        $order = $this->paidOrder($user);
-        $refund = (new RefundService())->request($user->fresh(), $order, 'not_working');
+        $order = $this->paidOrder($user, ['handling_amount' => 60]);
+        $refund = (new RefundService())->request($user->fresh(), $order, 'not_working', '晚上连不上');
 
         // 没绑定通知群：不下发卡片
         $this->bot('GET', '/sync')->assertStatus(200)->assertJsonPath('data.cards', [])->assertJsonPath('data.settings.chat_id', null);
@@ -511,33 +624,68 @@ class SelfServiceRefundTest extends TestCase
         $this->bot('POST', '/bind', ['tg_id' => 900001, 'chat_id' => -1001234567890, 'thread_id' => 7])->assertStatus(200)
             ->assertJsonPath('data.settings.chat_id', -1001234567890)
             ->assertJsonPath('data.settings.thread_id', 7)
-            ->assertJsonPath('data.backlog', 1);
+            ->assertJsonPath('data.backlog', 0);
 
-        $card = $this->bot('GET', '/sync')->assertStatus(200)->assertJsonCount(1, 'data.cards')->json('data.cards.0');
+        // 冷静期内：不下发，群里的人查不到、也点不了
+        $this->bot('GET', '/sync')->assertStatus(200)->assertJsonPath('data.cards', []);
+        $this->bot('GET', '/lookup', ['tg_id' => 900002, 'q' => $order->trade_no])->assertStatus(200)->assertJsonPath('data.cards', []);
+        $this->bot('GET', '/lookup', ['tg_id' => 900002, 'id' => $refund->id])->assertStatus(200)->assertJsonPath('data.cards', []);
+        $this->bot('GET', '/pending', ['tg_id' => 900002])->assertStatus(200)->assertJsonPath('data.total', 0);
+        $this->bot('POST', '/action', ['id' => $refund->id, 'action' => 'complete', 'tg_id' => 900002, 'tg_name' => '小周'])
+            ->assertStatus(404)->assertJsonPath('error.reason', 'not_found');
+        $this->assertNull($refund->fresh()->locked_at);
+        $this->assertTrue($refund->fresh()->canCancel());
+
+        // 冷静期到点：这一轮同步把它交给群，并在同一刻关掉用户的撤销
+        $this->coolOff($refund);
+        $response = $this->bot('GET', '/sync')->assertStatus(200)->assertJsonCount(1, 'data.cards');
+        $card = $response->json('data.cards.0');
         $this->assertSame($refund->refund_no, $card['refund_no']);
         $this->assertSame($order->trade_no, $card['trade_no']);
+        $this->assertSame($order->callback_no, $card['callback_no']);
+        $this->assertSame('支付宝', $card['payment_name']);
         $this->assertSame('pending', $card['status']);
-        $this->assertSame(2000, $card['amount_total']);
-        $this->assertSame($user->email, $card['user']['email']);
-        $this->assertSame('not_working', $card['reason']);
+        $this->assertSame(2060, $card['amount_cash']);
+        $this->assertSame(2060, $card['amount_paid']);
         $this->assertSame(1, $card['card_version']);
         $this->assertNull($card['tg_message_id']);
+        $this->assertNotNull($refund->fresh()->locked_at);
+        $this->assertSame(['requested', 'submitted'], array_column($refund->fresh()->timeline, 'action'));
+
+        // 业务信息一个字都不下发：套餐、周期、用户、用量、原因
+        foreach (['plan_name', 'period', 'period_label', 'order_type_label', 'user', 'reason', 'reason_text', 'traffic_used',
+            'traffic_limit', 'window_hours', 'amount_balance', 'amount_total', 'reject_reason', 'commission', 'payment_check', 'warnings'] as $key) {
+            $this->assertArrayNotHasKey($key, $card, $key);
+        }
+        $raw = json_encode($response->json('data'), JSON_UNESCAPED_UNICODE);
+        foreach ([$this->plan->name, $user->email, '晚上连不上', 'not_working'] as $secret) {
+            $this->assertStringNotContainsString($secret, $raw);
+        }
+
+        // 交到群里之后用户撤不了
+        try {
+            (new RefundService())->cancel($user->fresh(), $refund->fresh());
+            $this->fail('交给支付商之后不能撤销');
+        } catch (\App\Services\Refund\RefundException $e) {
+            $this->assertSame('cancel_locked', $e->reason);
+        }
 
         // 发出后回报：下一轮不再下发
         $this->bot('POST', '/ack', ['id' => $card['id'], 'version' => 1, 'chat_id' => -1001234567890, 'message_id' => 555])->assertStatus(200);
         $this->bot('GET', '/sync')->assertJsonPath('data.cards', []);
 
-        // 不是工作人员的人点按钮
+        // 不在名单里的人点按钮
         $this->bot('POST', '/action', ['id' => $card['id'], 'action' => 'claim', 'tg_id' => 123456, 'tg_name' => '路人'])
             ->assertStatus(403)->assertJsonPath('error.reason', 'forbidden');
         $this->assertSame('pending', $refund->fresh()->status);
 
-        // 客服认领 → 卡片版本前进，下一轮同步要求改卡片
+        // 认领 → 卡片版本前进，下一轮同步要求改卡片
         $this->bot('POST', '/action', ['id' => $card['id'], 'action' => 'claim', 'tg_id' => 900002, 'tg_name' => '小周'])
             ->assertStatus(200)
             ->assertJsonPath('data.card.status', 'processing')
             ->assertJsonPath('data.card.handler_name', '小周')
-            ->assertJsonPath('data.card.card_version', 2);
+            ->assertJsonPath('data.card.card_version', 2)
+            ->assertJsonMissingPath('data.card.user');
         $this->bot('GET', '/sync')->assertJsonCount(1, 'data.cards')->assertJsonPath('data.cards.0.tg_message_id', 555);
         $this->bot('POST', '/ack', ['id' => $card['id'], 'version' => 2])->assertStatus(200);
 
@@ -545,83 +693,147 @@ class SelfServiceRefundTest extends TestCase
         $this->bot('POST', '/action', ['id' => $card['id'], 'action' => 'claim', 'tg_id' => 900001, 'tg_name' => '老板'])
             ->assertStatus(409)
             ->assertJsonPath('error.reason', 'state_conflict')
-            ->assertJsonPath('card.status', 'processing');
+            ->assertJsonPath('card.status', 'processing')
+            ->assertJsonMissingPath('card.user');
 
-        // 拒绝必须给理由
-        $this->bot('POST', '/action', ['id' => $card['id'], 'action' => 'reject', 'tg_id' => 900002, 'reject_code' => 'nope'])
+        // 群里不能拒绝：那是商户自己的决定，只在后台做
+        $this->bot('POST', '/action', ['id' => $card['id'], 'action' => 'reject', 'tg_id' => 900001, 'reject_code' => 'abuse'])
             ->assertStatus(422)->assertJsonPath('error.reason', 'invalid');
+        $this->assertSame('processing', $refund->fresh()->status);
 
         // 完成
         $this->bot('POST', '/action', ['id' => $card['id'], 'action' => 'complete', 'tg_id' => 900002, 'tg_name' => '小周', 'gateway_refund_no' => 'R-1'])
-            ->assertStatus(200)->assertJsonPath('data.card.status', 'refunded');
+            ->assertStatus(200)->assertJsonPath('data.card.status', 'refunded')->assertJsonPath('data.card.gateway_refund_no', 'R-1');
         $this->assertSame(Order::STATUS_CANCELLED, (int) $order->fresh()->status);
         $this->bot('POST', '/action', ['id' => $card['id'], 'action' => 'complete', 'tg_id' => 900002, 'tg_name' => '小周'])
             ->assertStatus(409)->assertJsonPath('card.status', 'refunded');
 
-        // 查单 / 待办 / 统计
-        $this->bot('GET', '/lookup', ['tg_id' => 900002, 'q' => $order->trade_no])->assertStatus(200)->assertJsonPath('data.cards.0.refund_no', $refund->refund_no);
+        // 查单（订单号 / 交易号 / 退款单号都行）、待办
+        foreach ([$order->trade_no, $order->callback_no, $refund->refund_no] as $term) {
+            $this->bot('GET', '/lookup', ['tg_id' => 900002, 'q' => $term])->assertStatus(200)->assertJsonPath('data.cards.0.refund_no', $refund->refund_no);
+        }
         $this->bot('GET', '/lookup', ['tg_id' => 123456, 'q' => $order->trade_no])->assertStatus(403);
-        $this->bot('GET', '/lookup', ['tg_id' => 900002, 'id' => $card['id']])->assertStatus(200)->assertJsonPath('data.cards.0.refund_no', $refund->refund_no);
+        $this->bot('GET', '/lookup', ['tg_id' => 900002, 'id' => $card['id']])->assertStatus(200)
+            ->assertJsonPath('data.cards.0.refund_no', $refund->refund_no)->assertJsonMissingPath('data.cards.0.user');
         $this->bot('GET', '/lookup', ['tg_id' => 900002, 'id' => 999999])->assertStatus(200)->assertJsonPath('data.cards', []);
         $this->bot('GET', '/lookup', ['tg_id' => 123456, 'id' => $card['id']])->assertStatus(403);
         $this->bot('GET', '/pending', ['tg_id' => 900002])->assertStatus(200)->assertJsonPath('data.total', 0);
-        $this->bot('GET', '/stats', ['tg_id' => 900002])->assertStatus(200)
-            ->assertJsonPath('data.refunded_30d_count', 1)->assertJsonPath('data.refunded_30d_amount', 2000);
+
+        // 统计是业务数字：只有面板管理员能看
+        $this->bot('GET', '/stats', ['tg_id' => 900002])->assertStatus(403);
+        $this->bot('GET', '/stats', ['tg_id' => 900001])->assertStatus(200)
+            ->assertJsonPath('data.refunded_30d_count', 1)->assertJsonPath('data.refunded_30d_amount', 2060);
         $this->bot('GET', '/operator', ['tg_id' => 900002])->assertJsonPath('data.authorized', true)->assertJsonPath('data.is_admin', false);
         $this->bot('GET', '/operator', ['tg_id' => 123456])->assertJsonPath('data.authorized', false);
         $this->assertNotNull($admin);
+        $this->assertNotNull($staff);
     }
 
-    public function test_extra_operators_and_bot_settings(): void
+    public function test_group_members_can_only_handle_refunds_and_rules_stay_with_admins(): void
     {
-        admin_setting(['refund_bot_token' => self::BOT_TOKEN, 'refund_operator_tg_ids' => '777001, 777002']);
+        // 冷静期 0：提交即交给群
+        admin_setting(['refund_bot_token' => self::BOT_TOKEN, 'refund_operator_tg_ids' => '777001, 777002', 'refund_cancel_minutes' => 0]);
         $this->staff();
         $user = $this->user();
         $refund = (new RefundService())->request($user, $this->paidOrder($user));
 
-        // 名单里的外部客服：能处理退款，不能改设置
-        $this->bot('POST', '/action', ['id' => $refund->id, 'action' => 'claim', 'tg_id' => 777001, 'tg_name' => '外包'])->assertStatus(200);
-        $this->bot('GET', '/settings', ['tg_id' => 777001])->assertStatus(200)
-            ->assertJsonPath('data.can_edit', false)->assertJsonPath('data.settings.refund_traffic_limit_mb', 1024);
+        // 名单里的支付商客服：能处理退款，看不到也改不了退款规则
+        $this->bot('POST', '/action', ['id' => $refund->id, 'action' => 'claim', 'tg_id' => 777001, 'tg_name' => '支付商客服'])->assertStatus(200);
+        $this->bot('GET', '/settings', ['tg_id' => 777001])->assertStatus(403)->assertJsonPath('error.reason', 'forbidden');
         $this->bot('POST', '/settings', ['tg_id' => 777001, 'changes' => ['refund_traffic_limit_mb' => 1]])->assertStatus(403);
+        $this->assertSame(1024, RefundSettings::fromSettings()->trafficLimitMb);
 
         // 认领人以外的非管理员不能释放
         $this->bot('POST', '/action', ['id' => $refund->id, 'action' => 'release', 'tg_id' => 777002, 'tg_name' => '另一个'])
             ->assertStatus(403)->assertJsonPath('error.reason', 'forbidden');
-        $this->bot('POST', '/action', ['id' => $refund->id, 'action' => 'release', 'tg_id' => 777001, 'tg_name' => '外包'])
+        $this->bot('POST', '/action', ['id' => $refund->id, 'action' => 'release', 'tg_id' => 777001, 'tg_name' => '支付商客服'])
             ->assertStatus(200)->assertJsonPath('data.card.status', 'pending');
 
-        // 管理员在群里改阈值
-        $this->bot('POST', '/settings', ['tg_id' => 900001, 'changes' => ['refund_traffic_limit_mb' => 500, 'refund_window_hours' => 24, 'refund_enable' => false]])
+        // 待处理的单不用先认领，退完直接点「已退款」
+        $this->bot('POST', '/action', ['id' => $refund->id, 'action' => 'complete', 'tg_id' => 777002, 'tg_name' => '另一个'])
+            ->assertStatus(200)->assertJsonPath('data.card.status', 'refunded')->assertJsonPath('data.card.handler_name', '另一个');
+
+        // 管理员私聊机器人改规则
+        $this->bot('GET', '/settings', ['tg_id' => 900001])->assertStatus(200)
+            ->assertJsonPath('data.can_edit', true)->assertJsonPath('data.settings.refund_traffic_limit_mb', 1024);
+        $this->bot('POST', '/settings', ['tg_id' => 900001, 'changes' => [
+            'refund_traffic_limit_mb' => 500, 'refund_window_hours' => 24, 'refund_enable' => false, 'refund_cancel_minutes' => 30,
+        ]])
             ->assertStatus(200)
             ->assertJsonPath('data.settings.refund_traffic_limit_mb', 500)
             ->assertJsonPath('data.settings.refund_window_hours', 24)
+            ->assertJsonPath('data.settings.refund_cancel_minutes', 30)
             ->assertJsonPath('data.settings.refund_enable', false);
         $this->bot('POST', '/settings', ['tg_id' => 900001, 'changes' => ['refund_window_hours' => 0]])->assertStatus(422);
+        $this->bot('POST', '/settings', ['tg_id' => 900001, 'changes' => ['refund_cancel_minutes' => 5000]])->assertStatus(422);
         // 密钥、处理人员名单不从机器人改
         $this->bot('POST', '/settings', ['tg_id' => 900001, 'changes' => ['refund_operator_tg_ids' => '1']])->assertStatus(200);
         $this->assertSame([777001, 777002], RefundSettings::fromSettings()->operatorTgIds);
     }
 
-    public function test_cards_changed_outside_telegram_are_resynced_and_overdue_ones_are_reminded(): void
+    public function test_group_cards_follow_changes_made_in_the_panel_and_overdue_ones_are_reminded(): void
     {
         admin_setting(['refund_bot_token' => self::BOT_TOKEN, 'refund_tg_chat_id' => '-100555', 'refund_remind_hours' => 6]);
+        $operator = RefundOperator::fromAdmin($this->staff());
+        $service = new RefundService();
         $user = $this->user();
-        $refund = (new RefundService())->request($user, $this->paidOrder($user));
+        $refund = $this->coolOff($service->request($user, $this->paidOrder($user)));
+        $this->bot('GET', '/sync')->assertJsonCount(1, 'data.cards');
         $this->bot('POST', '/ack', ['id' => $refund->id, 'version' => 1, 'chat_id' => -100555, 'message_id' => 42]);
         $this->bot('GET', '/sync')->assertJsonPath('data.cards', [])->assertJsonPath('data.reminders', []);
 
-        // 满 6 小时没人处理：催办一次，回报后要再等 6 小时
-        RefundRequest::where('id', $refund->id)->update(['created_at' => time() - 7 * 3600]);
+        // 交到群里满 6 小时没人处理：催办一次，回报后要再等 6 小时
+        RefundRequest::where('id', $refund->id)->update(['locked_at' => time() - 7 * 3600]);
         $this->bot('GET', '/sync')->assertJsonCount(1, 'data.reminders')->assertJsonPath('data.reminders.0.tg_message_id', 42);
         $this->bot('POST', '/reminded', ['ids' => [$refund->id]])->assertStatus(200);
         $this->bot('GET', '/sync')->assertJsonPath('data.reminders', []);
         $this->assertSame(1, (int) $refund->fresh()->remind_count);
 
-        // 用户在网页上撤销：群里的卡片要跟着改
-        (new RefundService())->cancel($user, $refund->fresh());
-        $this->bot('GET', '/sync')->assertJsonCount(1, 'data.cards')->assertJsonPath('data.cards.0.status', 'cancelled');
+        // 商户在后台驳回：群里的卡片要跟着改成「不用退了」，但驳回理由是业务信息，不下发
+        $service->reject($refund->fresh(), $operator, 'custom', '已用流量接近上限');
+        $response = $this->bot('GET', '/sync')->assertJsonCount(1, 'data.cards')->assertJsonPath('data.cards.0.status', 'rejected');
+        $this->assertStringNotContainsString('已用流量接近上限', json_encode($response->json('data'), JSON_UNESCAPED_UNICODE));
+        $this->assertSame(['requested', 'submitted', 'rejected'], array_column($response->json('data.cards.0.timeline'), 'action'));
+        $this->assertArrayNotHasKey('actor', $response->json('data.cards.0.timeline.0'), '申请那一条的操作人是用户邮箱，不下发');
         $this->assertCount(0, RefundQueue::dueReminders(RefundSettings::fromSettings()));
+    }
+
+    public function test_requests_withdrawn_or_settled_before_the_handoff_never_reach_the_group(): void
+    {
+        admin_setting(['refund_bot_token' => self::BOT_TOKEN, 'refund_tg_chat_id' => '-100555']);
+        $operator = RefundOperator::fromAdmin($this->staff());
+        $service = new RefundService();
+
+        // 冷静期内用户自己撤销：支付商从头到尾没见过这张单
+        $changedMind = $this->user();
+        $withdrawn = $service->request($changedMind, $this->paidOrder($changedMind));
+        $service->cancel($changedMind, $withdrawn);
+        // 冷静期内商户在后台驳回：同样不进群
+        $denied = $this->user();
+        $rejected = $service->request($denied, $this->paidOrder($denied));
+        $service->reject($rejected, $operator, 'abuse');
+        // 纯余额支付：没有支付商的事，冷静期过了也不进群，留在后台处理
+        $balanceUser = $this->user();
+        $balanceOnly = $this->coolOff($service->request($balanceUser, $this->paidOrder($balanceUser, ['total_amount' => 0, 'balance_amount' => 2000])));
+        $this->assertSame(0, (int) $balanceOnly->amount_cash);
+
+        $this->bot('GET', '/sync')->assertStatus(200)->assertJsonPath('data.cards', []);
+        $this->bot('GET', '/pending', ['tg_id' => 900001])->assertJsonPath('data.total', 0);
+        $this->bot('GET', '/lookup', ['tg_id' => 900001, 'id' => $balanceOnly->id])->assertJsonPath('data.cards', []);
+        $this->assertNull($balanceOnly->fresh()->locked_at);
+
+        // 余额那张：冷静期过了用户撤不了，管理员在后台直接确认，钱回到余额
+        $this->assertFalse($balanceOnly->fresh()->canCancel());
+        $done = $service->complete($balanceOnly->fresh(), $operator);
+        $this->assertSame(RefundRequest::STATUS_REFUNDED, $done->status);
+        $this->assertSame(2000, (int) $balanceUser->fresh()->balance);
+        $this->bot('GET', '/sync')->assertJsonPath('data.cards', []);
+
+        // 冷静期内被管理员在后台认领的单：撤销已关闭，于是照常进群，卡片上写着谁在处理
+        $claimedUser = $this->user();
+        $claimed = $service->claim($service->request($claimedUser, $this->paidOrder($claimedUser)), $operator);
+        $this->bot('GET', '/sync')->assertJsonCount(1, 'data.cards')
+            ->assertJsonPath('data.cards.0.id', $claimed->id)->assertJsonPath('data.cards.0.status', 'processing');
     }
 
     // ───────────────────────── 后台 ─────────────────────────
@@ -641,6 +853,11 @@ class SelfServiceRefundTest extends TestCase
         $this->assertSame(1, $list['total']);
         $this->assertSame($refund->refund_no, $list['data'][0]['refund_no']);
         $this->assertSame($user->email, $list['data'][0]['user']['email']);
+        // 后台看得到冷静期：用户还能撤销、这张单还没进群
+        $this->assertTrue($list['data'][0]['can_cancel']);
+        $this->assertTrue($list['data'][0]['goes_to_group']);
+        $this->assertFalse($list['data'][0]['in_group']);
+        $this->assertEqualsWithDelta(time() + 600, $list['data'][0]['cancel_until'], 5);
         $this->assertSame(1, $this->postJson($this->adminPath('/refund/fetch'), ['keyword' => $user->email])->json('total'));
         $this->assertSame(0, $this->postJson($this->adminPath('/refund/fetch'), ['keyword' => 'nobody@nowhere'])->json('total'));
         $this->assertSame(0, $this->postJson($this->adminPath('/refund/fetch'), ['status' => 'refunded'])->json('total'));
@@ -656,8 +873,10 @@ class SelfServiceRefundTest extends TestCase
             ->assertJsonPath('data.settings.refund_bot_token_set', false);
         $this->postJson($this->adminPath('/refund/config/save'), [
             'refund_traffic_limit_mb' => 300, 'refund_order_types' => [1, 2], 'refund_operator_tg_ids' => "111222\n333444",
+            'refund_cancel_minutes' => 30,
         ])->assertStatus(200)
             ->assertJsonPath('data.settings.refund_traffic_limit_mb', 300)
+            ->assertJsonPath('data.settings.refund_cancel_minutes', 30)
             ->assertJsonPath('data.settings.refund_order_types', [1, 2])
             ->assertJsonPath('data.settings.refund_operator_tg_ids', '111222,333444');
         $this->postJson($this->adminPath('/refund/config/save'), ['refund_window_hours' => 100000])->assertStatus(422);
@@ -667,7 +886,11 @@ class SelfServiceRefundTest extends TestCase
         $this->getJson($this->adminPath('/refund/config'))->assertJsonPath('data.settings.refund_bot_token_set', true)
             ->assertJsonMissingPath('data.token');
 
-        // 后台直接完成；重复操作拿到冲突和退款单现状
+        // 冷静期内用户还能撤销，不能直接确认退款；认领（立刻关掉撤销）后完成；重复操作拿到冲突和退款单现状
+        $this->postJson($this->adminPath('/refund/complete'), ['id' => $refund->id, 'gateway_refund_no' => 'X1'])->assertStatus(400)
+            ->assertJsonPath('data.reason', 'claim_first')->assertJsonPath('data.refund.status', 'pending');
+        $this->postJson($this->adminPath('/refund/claim'), ['id' => $refund->id])->assertStatus(200)
+            ->assertJsonPath('data.status', 'processing')->assertJsonPath('data.can_cancel', false)->assertJsonPath('data.in_group', true);
         $this->postJson($this->adminPath('/refund/complete'), ['id' => $refund->id, 'gateway_refund_no' => 'X1'])->assertStatus(200)
             ->assertJsonPath('data.status', 'refunded')->assertJsonPath('data.handler_name', $admin->email);
         $this->postJson($this->adminPath('/refund/reject'), ['id' => $refund->id, 'code' => 'abuse'])->assertStatus(400)

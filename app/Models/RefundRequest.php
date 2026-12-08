@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
@@ -46,6 +47,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property string|null $reject_reason
  * @property string|null $gateway_refund_no
  * @property int|null $resolved_at
+ * @property int|null $cancel_until
+ * @property int|null $locked_at
  * @property int $card_version
  * @property int $card_synced_version
  * @property int|null $tg_chat_id
@@ -60,8 +63,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  */
 class RefundRequest extends Model
 {
-    public const STATUS_PENDING = 'pending';         // 已申请，等工作人员认领
-    public const STATUS_PROCESSING = 'processing';   // 已认领，正在网关退款
+    public const STATUS_PENDING = 'pending';         // 已申请：冷静期内只在后台可见，之后发到群里等支付商退款
+    public const STATUS_PROCESSING = 'processing';   // 已认领，正在退款
     public const STATUS_REFUNDED = 'refunded';       // 已退款（终态）
     public const STATUS_REJECTED = 'rejected';       // 已拒绝（终态，套餐已恢复）
     public const STATUS_CANCELLED = 'cancelled';     // 用户撤销（终态，套餐已恢复）
@@ -123,6 +126,8 @@ class RefundRequest extends Model
         'handler_tg_id' => 'integer',
         'claimed_at' => 'integer',
         'resolved_at' => 'integer',
+        'cancel_until' => 'integer',
+        'locked_at' => 'integer',
         'card_version' => 'integer',
         'card_synced_version' => 'integer',
         'tg_chat_id' => 'integer',
@@ -144,6 +149,37 @@ class RefundRequest extends Model
     public function isOpen(): bool
     {
         return in_array($this->status, self::OPEN, true);
+    }
+
+    /**
+     * 撤销通道是否已关闭：冷静期过了（cancel_until），或者在那之前就被认领 / 交给了群（locked_at）。
+     * 只有关闭之后才允许「确认已退款」，所以不会出现钱退了、用户又撤销把套餐拿回去。
+     * 判断要在锁住这一行之后做（RefundService 里都是这样），撤销和退款才分得出先后。
+     */
+    public function isLocked(): bool
+    {
+        return $this->locked_at !== null || time() >= (int) $this->cancel_until;
+    }
+
+    /** 用户现在还能不能自己撤销 */
+    public function canCancel(): bool
+    {
+        return $this->status === self::STATUS_PENDING && !$this->isLocked();
+    }
+
+    /**
+     * 群里（支付商）看得到的单：有网关实付要原路退回，并且已经正式交出去（locked_at 是在锁行之后写的，
+     * 不单看时间：卡在最后一秒的撤销先拿到锁的话，这张单就不会再交给群）。
+     * 纯余额支付的单没有支付商的事，只在后台处理；冷静期里的单还可能被用户撤销，不能让支付商看到。
+     */
+    public function scopeForGroup(Builder $query): Builder
+    {
+        return $query->where('amount_cash', '>', 0)->whereNotNull('locked_at');
+    }
+
+    public function visibleToGroup(): bool
+    {
+        return (int) $this->amount_cash > 0 && $this->locked_at !== null;
     }
 
     /** 该用户有没有还在处理中的退款单（期间不能下新单） */

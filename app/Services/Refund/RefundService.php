@@ -21,11 +21,15 @@ use Illuminate\Support\Facades\Log;
  * 只有第一次生效，后来的拿到 state_conflict。
  *
  *   申请   pending      账户恢复到这张订单开通前（套餐停用、用量冻结），申请前的状态存进 freeze_snapshot
- *   认领   processing   只记处理人
- *   释放   pending      认领人放弃，交给别人
- *   完成   refunded     订单改为已取消、余额抵扣部分退回余额、佣金作废或扣回
+ *   交群   pending      冷静期（refund_cancel_minutes）过后卡片发到支付商所在的群；从这一刻起用户不能再撤销
+ *   认领   processing   记处理人；冷静期内认领同样立刻关闭用户的撤销
+ *   释放   pending      认领人放弃，交给别人（撤销通道不会重新打开）
+ *   完成   refunded     只能在撤销通道关闭之后：订单改为已取消、余额抵扣部分退回余额、佣金作废或扣回
  *   拒绝   rejected     账户照 freeze_snapshot 恢复
- *   撤销   cancelled    用户自己撤销（只能在被认领之前），账户照 freeze_snapshot 恢复
+ *   撤销   cancelled    用户自己撤销（只能在冷静期内、且还没被认领），账户照 freeze_snapshot 恢复
+ *
+ * 「撤销」和「退款」互斥是这里最要紧的一条：支付商看到订单号就可能去退款，所以订单号只在撤销通道
+ * 关闭之后才给出去，「确认已退款」也只在关闭之后才接受。否则钱退了、用户撤销又把套餐拿回去，是纯损失。
  *
  * 加锁顺序固定为：退款单 → 用户 → 订单 → 邀请人，与 OrderService::open（用户 → 订单）一致。
  *
@@ -85,6 +89,9 @@ final class RefundService
                 'reason' => $reason,
                 'reason_text' => $reasonText !== '' ? $reasonText : null,
                 'freeze_snapshot' => $frozen,
+                // 冷静期：到点前不发群、用户可撤销。设为 0 分钟就是提交即发、不能撤销
+                'cancel_until' => $now + $settings->cancelMinutes * 60,
+                'locked_at' => $settings->cancelMinutes === 0 ? $now : null,
                 'card_version' => 1,
                 'card_synced_version' => 0,
             ]);
@@ -98,7 +105,7 @@ final class RefundService
         return $refund;
     }
 
-    /** 用户撤销：只能在被认领之前。账户恢复到申请前。 */
+    /** 用户撤销：只能在冷静期内、且还没被认领。账户恢复到申请前。 */
     public function cancel(User $user, RefundRequest $refund): RefundRequest
     {
         $refund = DB::transaction(function () use ($user, $refund) {
@@ -110,6 +117,9 @@ final class RefundService
                 throw RefundException::conflict($locked->status === RefundRequest::STATUS_PROCESSING
                     ? '工作人员已经开始处理这笔退款，不能撤销了'
                     : '这笔退款已经处理完了');
+            }
+            if ($locked->isLocked()) {
+                throw new RefundException('cancel_locked', '这笔退款已经提交给支付渠道处理，不能撤销了');
             }
             $this->unfreeze($locked);
             $locked->status = RefundRequest::STATUS_CANCELLED;
@@ -134,6 +144,8 @@ final class RefundService
             $locked->status = RefundRequest::STATUS_PROCESSING;
             $this->setHandler($locked, $operator);
             $locked->claimed_at = time();
+            // 认领即关闭用户的撤销（冷静期内也是）；之后即使释放也不会重新打开
+            $locked->locked_at ??= $locked->claimed_at;
             $locked->log('claimed', $operator->name);
             $locked->touchCard();
             $locked->save();
@@ -165,8 +177,11 @@ final class RefundService
     }
 
     /**
-     * 完成：工作人员确认钱已在网关原路退回（纯余额支付的订单没有网关那一步，点完成即可）。
-     * 待处理的单也可以直接完成（只有一个人值班时不必先认领）。
+     * 完成：确认钱已原路退回（纯余额支付的订单没有网关那一步，直接点完成即可）。
+     *
+     * 只在撤销通道关闭之后接受。冷静期内用户随时可以撤销（撤销后套餐恢复）：这时候如果有人去退款，
+     * 退到一半用户撤销了，钱退了、套餐也还在，就是纯损失。冷静期内想提前处理的先认领，认领会立刻
+     * 关掉用户的撤销；认领时发现用户已经撤销的，会在动钱之前就被告知。
      */
     public function complete(RefundRequest $refund, RefundOperator $operator, ?string $gatewayRefundNo = null): RefundRequest
     {
@@ -174,6 +189,9 @@ final class RefundService
             $locked = $this->lock($refund);
             if (!$locked->isOpen()) {
                 throw RefundException::conflict($this->describeState($locked));
+            }
+            if (!$locked->isLocked()) {
+                throw new RefundException('claim_first', '用户现在还可以撤销这笔申请。请先认领（认领后用户就不能撤销了）再去退款，这笔钱才不会白退');
             }
             $user = User::lockForUpdate()->find($locked->user_id);
             $order = Order::lockForUpdate()->find($locked->order_id);
@@ -272,6 +290,36 @@ final class RefundService
         Log::info('[refund] 退款被拒绝', ['refund_no' => $refund->refund_no, 'trade_no' => $refund->trade_no, 'operator' => $operator->name, 'code' => $code]);
         SendBillingMailJob::dispatchRefund($refund, SendBillingMailJob::REFUND_REJECTED);
         return $refund;
+    }
+
+    /**
+     * 冷静期到点的申请正式交给群：写入 locked_at，之后 RefundQueue::outOfSync 才会把卡片下发给机器人。
+     *
+     * 逐张锁行再判断，和用户的撤销抢同一把锁：卡在最后一秒的撤销先拿到锁，这张单就已经是 cancelled，
+     * 不会交出去；这边先拿到锁，撤销那边看到的就是「已提交，不能撤销」。只处理有网关实付的单，
+     * 纯余额支付的不进群。返回这一轮交出去几张。
+     */
+    public function lockDue(int $limit = 50): int
+    {
+        $ids = RefundRequest::where('status', RefundRequest::STATUS_PENDING)
+            ->whereNull('locked_at')
+            ->where('amount_cash', '>', 0)
+            ->where('cancel_until', '<=', time())
+            ->orderBy('id')->limit($limit)->pluck('id');
+        $count = 0;
+        foreach ($ids as $id) {
+            $count += (int) DB::transaction(function () use ($id) {
+                $locked = RefundRequest::lockForUpdate()->find($id);
+                if (!$locked || $locked->status !== RefundRequest::STATUS_PENDING || $locked->locked_at !== null) {
+                    return false;
+                }
+                $locked->locked_at = time();
+                $locked->log('submitted');
+                $locked->save();
+                return true;
+            });
+        }
+        return $count;
     }
 
     /** 机器人回报：这张卡片已经发到 / 更新到群里了 */

@@ -292,7 +292,13 @@ class BillingDocumentService
             if ($cash > 0) $notes[] = __('billing.refund.note_arrival');
             if ($balance > 0) $notes[] = __($refunded ? 'billing.refund.note_balance' : 'billing.refund.note_balance_pending', ['amount' => $this->money($balance)]);
         }
-        if ($open) $notes[] = __('billing.refund.note_frozen');
+        if ($open) {
+            $notes[] = __('billing.refund.note_frozen');
+            // 撤销只在冷静期内有效：还能撤销就写明截止时间，不能了就明说，免得用户以为随时可以反悔
+            $notes[] = $refund->canCancel()
+                ? __('billing.refund.note_cancel_until', ['time' => $this->dateTime((int) $refund->cancel_until)])
+                : __('billing.refund.note_cancel_closed');
+        }
         if ($rejectReason !== null) $notes[] = __('billing.refund.note_restored');
 
         $data = $this->base() + [

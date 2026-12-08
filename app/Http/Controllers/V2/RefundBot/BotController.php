@@ -21,26 +21,36 @@ use Illuminate\Support\Facades\Validator;
  * 机器人自己不存任何状态：该发哪些卡片、谁有权限点按钮、退款单现在是什么样，全部问这里。
  * 所以机器人重启、换机器、甚至同时跑两个，都不会丢单或重复处理（重复只会多编辑一次同一条消息）。
  *
+ * 群是发给支付商的，所以这里有两条硬规矩：
+ *   1. 卡片只给付款信息（RefundPresenter::groupCard）：订单号、交易号、金额。套餐、用量、用户、原因都不下发。
+ *   2. 只给群里看得到的单（RefundRequest::forGroup）：冷静期里用户还能撤销的申请，群里查不到也点不了。
+ * 群里的人能做的只有认领 / 释放 / 确认已退款；拒绝是商户自己的决定，只在后台做。
+ * 退款规则和统计属于业务信息，只有面板管理员能通过机器人查看和修改。
+ *
  * 返回格式与面板其余接口不同，刻意做得让 Rust 那边好解析：
  *   成功  200 {"data": ...}
  *   失败  4xx {"error": {"reason": "...", "message": "..."}, "card": {...}?}
- * reason：unauthorized（密钥）/ forbidden（这个人不是工作人员或不是管理员）/ not_found /
+ * reason：unauthorized（密钥）/ forbidden（这个人不在处理人员名单里或不是管理员）/ not_found /
  *         state_conflict（单子已被别人处理，card 是它现在的样子）/ invalid（参数）。
  */
 class BotController extends Controller
 {
     /**
      * 轮询入口：该补发 / 该改的卡片、该催办的单、以及机器人要用的设置。
-     * 没绑定通知群时不下发卡片（机器人没地方发），绑定后积压的会一次补齐。
+     * 没绑定通知群时不下发卡片（机器人没地方发），也不把冷静期到点的申请交出去；绑定后积压的会一次补齐。
      */
     public function sync(): JsonResponse
     {
         $settings = RefundSettings::fromSettings();
         $ready = $settings->chatId !== null;
+        if ($ready) {
+            // 冷静期到点的申请在这里正式交给群（同时关掉用户的撤销），下面的 outOfSync 才会带上它们
+            (new RefundService())->lockDue();
+        }
         return $this->ok([
             'settings' => $this->botSettings($settings),
-            'cards' => $ready ? RefundPresenter::cards(RefundQueue::outOfSync()) : [],
-            'reminders' => $ready ? RefundPresenter::cards(RefundQueue::dueReminders($settings)) : [],
+            'cards' => $ready ? RefundPresenter::groupCards(RefundQueue::outOfSync()) : [],
+            'reminders' => $ready ? RefundPresenter::groupCards(RefundQueue::dueReminders($settings)) : [],
             'server_time' => time(),
         ]);
     }
@@ -88,16 +98,14 @@ class BotController extends Controller
         ]);
     }
 
-    /** 群里点按钮：认领 / 释放 / 完成 / 拒绝 */
+    /** 群里点按钮：认领 / 释放 / 确认已退款。拒绝不在这里：那是商户的决定，只在后台做 */
     public function action(Request $request): JsonResponse
     {
         $data = $this->validated($request, [
             'id' => 'required|integer|min:1',
-            'action' => 'required|string|in:claim,release,complete,reject',
+            'action' => 'required|string|in:claim,release,complete',
             'tg_id' => 'required|integer|min:1',
             'tg_name' => 'nullable|string|max:128',
-            'reject_code' => 'nullable|string|max:32',
-            'reject_text' => 'nullable|string|max:500',
             'gateway_refund_no' => 'nullable|string|max:128',
         ]);
         if ($data instanceof JsonResponse) {
@@ -107,7 +115,7 @@ class BotController extends Controller
         if (!$operator) {
             return $this->error('forbidden', '你不在退款处理人员名单里', 403);
         }
-        $refund = RefundRequest::find((int) $data['id']);
+        $refund = RefundRequest::forGroup()->find((int) $data['id']);
         if (!$refund) {
             return $this->error('not_found', '退款单不存在', 404);
         }
@@ -117,35 +125,35 @@ class BotController extends Controller
                 'claim' => $service->claim($refund, $operator),
                 'release' => $service->release($refund, $operator),
                 'complete' => $service->complete($refund, $operator, $data['gateway_refund_no'] ?? null),
-                'reject' => $service->reject($refund, $operator, (string) ($data['reject_code'] ?? ''), $data['reject_text'] ?? null),
             };
         } catch (RefundException $e) {
             $fresh = RefundRequest::find($refund->id);
             return $this->error($e->reason, $e->getMessage(), match ($e->reason) {
                 'forbidden' => 403,
                 'not_found' => 404,
+                // 卡片上的按钮和单子现在的状态对不上：机器人拿带回来的 card 把卡片刷成现状
                 'state_conflict' => 409,
                 default => 422,
-            }, $fresh ? RefundPresenter::card($fresh) : null);
+            }, $fresh ? RefundPresenter::groupCard($fresh) : null);
         }
-        return $this->ok(['card' => RefundPresenter::card($refund)]);
+        return $this->ok(['card' => RefundPresenter::groupCard($refund)]);
     }
 
-    /** /pending：还没处理完的单（最早申请的在前） */
+    /** /pending：群里还没处理完的单（最早的在前） */
     public function pending(Request $request): JsonResponse
     {
         if ($denied = $this->requireOperator($request)) {
             return $denied;
         }
-        $query = RefundRequest::whereIn('status', RefundRequest::OPEN);
+        $query = RefundRequest::forGroup()->whereIn('status', RefundRequest::OPEN);
         return $this->ok([
             'total' => (int) (clone $query)->count(),
-            'cards' => RefundPresenter::cards(RefundQueue::ordered($query)->limit(10)->get()),
+            'cards' => RefundPresenter::groupCards(RefundQueue::ordered($query)->limit(10)->get()),
         ]);
     }
 
     /**
-     * 查单。`q`：退款单号 / 订单号（/refund 命令）；`id`：退款单 ID（按钮回调里只带 ID，
+     * 查单。`q`：退款单号 / 订单号 / 网关交易号（/refund 命令）；`id`：退款单 ID（按钮回调里只带 ID，
      * 机器人每次点按钮都按 ID 取一遍最新的卡片，顺带也就验了点击者的权限）。
      */
     public function lookup(Request $request): JsonResponse
@@ -154,30 +162,30 @@ class BotController extends Controller
             return $denied;
         }
         if ($request->filled('id')) {
-            $refund = ctype_digit((string) $request->input('id')) ? RefundRequest::find((int) $request->input('id')) : null;
-            return $this->ok(['cards' => $refund ? [RefundPresenter::card($refund)] : []]);
+            $refund = ctype_digit((string) $request->input('id')) ? RefundRequest::forGroup()->find((int) $request->input('id')) : null;
+            return $this->ok(['cards' => $refund ? [RefundPresenter::groupCard($refund)] : []]);
         }
-        return $this->ok(['cards' => RefundPresenter::cards(RefundQueue::lookup((string) $request->input('q', '')))]);
+        return $this->ok(['cards' => RefundPresenter::groupCards(RefundQueue::lookup((string) $request->input('q', '')))]);
     }
 
+    /** /stats：含拒绝、撤销等业务数字，只给面板管理员（机器人只在私聊里回） */
     public function stats(Request $request): JsonResponse
     {
-        if ($denied = $this->requireOperator($request)) {
+        if ($denied = $this->requireAdmin($request)) {
             return $denied;
         }
         return $this->ok(RefundQueue::stats());
     }
 
-    /** /settings：工作人员都能看，只有管理员能改 */
+    /** /settings：退款规则只给面板管理员看和改（机器人只在私聊里回） */
     public function settings(Request $request): JsonResponse
     {
-        $operator = RefundOperator::fromTelegram((int) $request->input('tg_id'), '');
-        if (!$operator) {
-            return $this->error('forbidden', '你不在退款处理人员名单里', 403);
+        if ($denied = $this->requireAdmin($request)) {
+            return $denied;
         }
         return $this->ok([
             'settings' => RefundSettings::fromSettings()->toArray(),
-            'can_edit' => $operator->isAdmin,
+            'can_edit' => true,
         ]);
     }
 
@@ -190,7 +198,7 @@ class BotController extends Controller
         $rules = array_intersect_key(RefundSettings::RULES, array_flip([
             'refund_enable', 'refund_window_hours', 'refund_traffic_limit_mb',
             'refund_order_types', 'refund_order_types.*', 'refund_max_per_user',
-            'refund_fee_refundable', 'refund_remind_hours',
+            'refund_fee_refundable', 'refund_remind_hours', 'refund_cancel_minutes',
         ]));
         $data = $this->validated($request, ['changes' => 'required|array'] + collect($rules)
             ->mapWithKeys(fn ($rule, $key) => ['changes.' . $key => $rule])->all());
@@ -220,10 +228,11 @@ class BotController extends Controller
             'refund_tg_thread_id' => (int) ($data['thread_id'] ?? 0),
         ]);
         $settings = RefundSettings::fromSettings();
+        // 绑定前冷静期就到点的申请现在交出来，回一句「接下来会补发 N 张」
+        (new RefundService())->lockDue();
         return $this->ok([
             'settings' => $this->botSettings($settings),
-            // 绑定前积压、还没发过卡片的单数：机器人回一句「接下来会补发 N 张」
-            'backlog' => (int) RefundRequest::whereColumn('card_version', '>', 'card_synced_version')
+            'backlog' => (int) RefundRequest::forGroup()->whereColumn('card_version', '>', 'card_synced_version')
                 ->whereIn('status', RefundRequest::OPEN)->count(),
         ]);
     }
@@ -238,8 +247,6 @@ class BotController extends Controller
             'thread_id' => $settings->threadId,
             'poll_seconds' => $settings->pollSeconds,
             'remind_hours' => $settings->remindHours,
-            'reject_codes' => collect(RefundRequest::REJECT_CODES)
-                ->map(fn ($text, $code) => ['code' => $code, 'text' => $text])->values()->all(),
         ];
     }
 
@@ -256,7 +263,7 @@ class BotController extends Controller
         if (!$operator) {
             return $this->error('forbidden', '你不在退款处理人员名单里', 403);
         }
-        return $operator->isAdmin ? null : $this->error('forbidden', '只有面板管理员可以改退款设置', 403);
+        return $operator->isAdmin ? null : $this->error('forbidden', '只有面板管理员可以使用这个功能', 403);
     }
 
     /** @return array<string, mixed>|JsonResponse */

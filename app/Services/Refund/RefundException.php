@@ -7,6 +7,8 @@ namespace App\Services\Refund;
  *
  *   not_eligible:<原因>   不符合退款条件（原因见 RefundEligibility）
  *   state_conflict        退款单已不在可以做这个动作的状态（被别人处理了 / 用户撤销了）
+ *   claim_first           用户还能撤销的时候就想确认退款：先认领（立刻关掉用户的撤销）再去退
+ *   cancel_locked         冷静期已过或已被认领，用户不能再撤销
  *   forbidden             没有权限
  *   not_found             退款单不存在
  *   invalid               参数不对

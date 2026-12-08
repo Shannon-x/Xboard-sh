@@ -15,6 +15,8 @@ final class RefundSettings
     public const DEFAULT_WINDOW_HOURS = 48;
     public const DEFAULT_TRAFFIC_LIMIT_MB = 1024;
     public const DEFAULT_REMIND_HOURS = 6;
+    /** 冷静期：用户提交后多少分钟内可以自己撤销，期间申请不发到群里。0 = 提交即发、不能撤销 */
+    public const DEFAULT_CANCEL_MINUTES = 10;
     public const DEFAULT_POLL_SECONDS = 5;
 
     /** 可以开放自助退款的订单类型：新购、续费。套餐变更 / 流量包牵涉折抵与叠加，不支持自助退款 */
@@ -30,6 +32,7 @@ final class RefundSettings
         'refund_max_per_user' => 'nullable|integer|min:0|max:100',
         'refund_fee_refundable' => 'nullable|boolean',
         'refund_remind_hours' => 'nullable|integer|min:0|max:168',
+        'refund_cancel_minutes' => 'nullable|integer|min:0|max:1440',
         'refund_operator_tg_ids' => 'nullable|string|max:500',
         'refund_tg_chat_id' => 'nullable|string|max:32',
         'refund_tg_thread_id' => 'nullable|integer|min:0',
@@ -48,6 +51,7 @@ final class RefundSettings
         public readonly int $maxPerUser,
         public readonly bool $feeRefundable,
         public readonly int $remindHours,
+        public readonly int $cancelMinutes,
         public readonly array $operatorTgIds,
         public readonly ?int $chatId,
         public readonly ?int $threadId,
@@ -76,6 +80,7 @@ final class RefundSettings
             maxPerUser: max(0, (int) admin_setting('refund_max_per_user', 1)),
             feeRefundable: (bool) (int) admin_setting('refund_fee_refundable', 1),
             remindHours: max(0, min(168, (int) admin_setting('refund_remind_hours', self::DEFAULT_REMIND_HOURS))),
+            cancelMinutes: max(0, min(1440, (int) admin_setting('refund_cancel_minutes', self::DEFAULT_CANCEL_MINUTES))),
             operatorTgIds: self::parseIds((string) admin_setting('refund_operator_tg_ids', '')),
             chatId: preg_match('/^-?\d+$/', $chat) ? (int) $chat : null,
             threadId: $thread > 0 ? $thread : null,
@@ -112,6 +117,7 @@ final class RefundSettings
             'refund_max_per_user' => $this->maxPerUser,
             'refund_fee_refundable' => $this->feeRefundable,
             'refund_remind_hours' => $this->remindHours,
+            'refund_cancel_minutes' => $this->cancelMinutes,
             'refund_operator_tg_ids' => implode(',', $this->operatorTgIds),
             'refund_tg_chat_id' => $this->chatId === null ? '' : (string) $this->chatId,
             'refund_tg_thread_id' => $this->threadId ?? 0,
@@ -129,7 +135,28 @@ final class RefundSettings
             'traffic_limit_bytes' => $this->trafficLimitBytes(),
             'order_types' => $this->orderTypes,
             'max_per_user' => $this->maxPerUser,
+            // 提交后多少分钟内可以自己撤销（0 = 提交后不能撤销），前端在确认框里要说清楚
+            'cancel_minutes' => $this->cancelMinutes,
             'reasons' => \App\Models\RefundRequest::REASONS,
+        ];
+    }
+
+    /**
+     * 游客也能看到的那部分（公共配置接口）：只有对外承诺的条件，没有内部处理用的设置。
+     * 关着的时候只给开关，前台就不会宣传一个申请不了的退款。
+     */
+    public function toGuestArray(): array
+    {
+        if (!$this->enabled) {
+            return ['refund_enable' => 0];
+        }
+        return [
+            'refund_enable' => 1,
+            'refund_window_hours' => $this->windowHours,
+            'refund_traffic_limit_bytes' => $this->trafficLimitBytes(),
+            'refund_max_per_user' => $this->maxPerUser,
+            // 1 = 新购，2 = 续费
+            'refund_order_types' => $this->orderTypes,
         ];
     }
 

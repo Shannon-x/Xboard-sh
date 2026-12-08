@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\Builder;
 
 /**
  * 退款单的查询：后台列表、机器人的待办 / 查单 / 统计都从这里取，口径只有一份。
+ * 给机器人（也就是给支付商的群）的查询一律套 RefundRequest::forGroup()。
  */
 final class RefundQueue
 {
@@ -53,46 +54,52 @@ final class RefundQueue
         return $query;
     }
 
-    /** 机器人查单：退款单号 / 订单号 / 退款单 ID，精确匹配，最多 5 张（同一订单可能有被撤销的旧单） */
+    /**
+     * 机器人查单：退款单号 / 订单号 / 网关交易号 / 退款单 ID，精确匹配，最多 5 张（同一订单可能有旧单）。
+     * 只查群里看得到的单（见 RefundRequest::scopeForGroup）：冷静期里的申请不能被群里的人提前调出来。
+     */
     public static function lookup(string $term): \Illuminate\Support\Collection
     {
         $term = trim($term);
         if ($term === '') {
             return collect();
         }
-        return RefundRequest::where(function (Builder $q) use ($term) {
-            $q->where('refund_no', $term)->orWhere('trade_no', $term);
+        return RefundRequest::forGroup()->where(function (Builder $q) use ($term) {
+            $q->where('refund_no', $term)->orWhere('trade_no', $term)->orWhere('callback_no', $term);
             if (ctype_digit($term) && strlen($term) <= 18) {
                 $q->orWhere('id', (int) $term);
             }
         })->orderByDesc('id')->limit(5)->get();
     }
 
-    /** 群里的卡片落后于退款单现状的（新申请没发过 / 状态变了没改过），机器人逐张补齐 */
+    /**
+     * 群里的卡片落后于退款单现状的（刚交出来还没发过 / 状态变了没改过），机器人逐张补齐。
+     * 冷静期内就被撤销或拒绝的单从没交给过群，不会出现在这里。
+     */
     public static function outOfSync(int $limit = 20): \Illuminate\Support\Collection
     {
-        return RefundRequest::whereColumn('card_version', '>', 'card_synced_version')
+        return RefundRequest::forGroup()->whereColumn('card_version', '>', 'card_synced_version')
             ->orderBy('id')->limit($limit)->get();
     }
 
-    /** 该催办的：发过卡片、仍没处理完、距申请（或上次催办）已满 remindHours */
+    /** 该催办的：发过卡片、仍没处理完、距交到群里（或上次催办）已满 remindHours */
     public static function dueReminders(RefundSettings $settings, int $limit = 10): \Illuminate\Support\Collection
     {
         if ($settings->remindHours <= 0) {
             return collect();
         }
         $before = time() - $settings->remindHours * 3600;
-        return RefundRequest::whereIn('status', RefundRequest::OPEN)
+        return RefundRequest::forGroup()->whereIn('status', RefundRequest::OPEN)
             ->whereNotNull('tg_message_id')
             ->where('remind_count', '<', self::MAX_REMINDERS)
             ->where(function (Builder $q) use ($before) {
-                $q->where(fn (Builder $w) => $w->whereNull('reminded_at')->where('created_at', '<=', $before))
+                $q->where(fn (Builder $w) => $w->whereNull('reminded_at')->where('locked_at', '<=', $before))
                     ->orWhere(fn (Builder $w) => $w->whereNotNull('reminded_at')->where('reminded_at', '<=', $before));
             })
             ->orderBy('id')->limit($limit)->get();
     }
 
-    /** 概览数字：后台页头和机器人 /stats 共用 */
+    /** 概览数字：后台页头用；机器人的 /stats 只对面板管理员开放（见 BotController::stats） */
     public static function stats(): array
     {
         $now = time();

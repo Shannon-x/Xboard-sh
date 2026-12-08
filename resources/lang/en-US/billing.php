@@ -333,7 +333,9 @@ return [
         'note_arrival' => 'Money returned to your original payment method usually arrives within 1 to 7 business days, depending on the payment channel.',
         'note_balance' => ':amount of this order was paid from your account balance and has been returned to it. You can use it right away.',
         'note_balance_pending' => ':amount of this order was paid from your account balance and will be returned to it when the refund completes.',
-        'note_frozen' => 'The plan stays paused while we process the refund, and new orders are on hold. If you change your mind, withdraw the request on the order page before our staff start on it and the plan comes back at once.',
+        'note_frozen' => 'The plan stays paused while we process the refund, and new orders are on hold.',
+        'note_cancel_until' => 'If you change your mind, withdraw the request on the order page before :time and the plan comes back at once. After that the request goes to the payment provider and can no longer be withdrawn.',
+        'note_cancel_closed' => 'This request has been sent to the payment provider and can no longer be withdrawn.',
         'note_restored' => 'If you have questions about this decision, open a ticket in the user center.',
         'reason_default' => 'the order does not meet the refund conditions',
         'field' => [

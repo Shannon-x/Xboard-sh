@@ -10,6 +10,8 @@ use Illuminate\Support\Facades\Schema;
  * - v2_refund_request：退款单。状态 pending → processing → refunded，或 rejected / cancelled。
  *   Telegram 群里的卡片由独立的机器人进程（AirsufeRefundBot）发送，机器人自己不存状态：
  *   card_version 每次状态变化加一，机器人把比 card_synced_version 新的单发出去 / 编辑掉再回报。
+ *   群是发给支付商的：cancel_until 之前（冷静期）申请只在后台可见、用户可以撤销；到点后卡片交给机器人，
+ *   同一刻写入 locked_at，用户从此不能撤销（支付商看到订单号就可能去退款）。
  * - v2_order_open_state：订单开通那一刻的用户状态快照（开通前）与开通后的已用流量基线。
  *   退款要把账户恢复到「没买过这一单」的样子，也要算「付款之后用了多少流量」，两样都只有开通当时才知道。
  * - v2_billing_document.refund_id：退款凭证挂在退款单上（order_id 唯一，已被那张订单的收据占用）。
@@ -54,6 +56,8 @@ return new class extends Migration
                 $table->string('reject_reason', 500)->nullable();
                 $table->string('gateway_refund_no', 128)->nullable()->comment('网关退款流水号（选填）');
                 $table->integer('resolved_at')->nullable()->comment('已退款 / 已拒绝 / 已撤销的时间');
+                $table->integer('cancel_until')->nullable()->comment('冷静期截止：在这之前不发到群里，用户可以自己撤销');
+                $table->integer('locked_at')->nullable()->comment('撤销通道关闭的时间：交给机器人发群或被认领的那一刻');
                 $table->unsignedInteger('card_version')->default(1);
                 $table->unsignedInteger('card_synced_version')->default(0);
                 $table->bigInteger('tg_chat_id')->nullable();
@@ -68,6 +72,15 @@ return new class extends Migration
                 $table->index(['status', 'id'], 'idx_refund_status');
                 $table->index('trade_no', 'idx_refund_trade_no');
             });
+        }
+
+        // 表在加这两列之前就建过的环境（提前跑过这份迁移）补上
+        foreach (['cancel_until' => '冷静期截止：在这之前不发到群里，用户可以自己撤销', 'locked_at' => '撤销通道关闭的时间：交给机器人发群或被认领的那一刻'] as $column => $comment) {
+            if (!Schema::hasColumn('v2_refund_request', $column)) {
+                Schema::table('v2_refund_request', function (Blueprint $table) use ($column, $comment) {
+                    $table->integer($column)->nullable()->comment($comment);
+                });
+            }
         }
 
         if (!Schema::hasTable('v2_order_open_state')) {

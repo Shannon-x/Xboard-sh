@@ -17,6 +17,7 @@ use Illuminate\Http\Request;
  * 用户端自助退款：查资格、申请、撤销、我的退款单。
  *
  * 申请成功那一刻套餐就停用（账户恢复到这张订单开通前），前端在确认框里必须把这一点说清楚。
+ * 撤销只在冷静期内有效（policy.cancel_minutes；退款单的 can_cancel / cancel_until）：过了就交给支付渠道，不能撤销。
  */
 class RefundController extends Controller
 {
@@ -39,6 +40,7 @@ class RefundController extends Controller
         'superseded' => '这张订单之后已有新的订单生效，不能自助退款，请联系客服',
         'payment_abnormal' => '这笔付款正在核对中，暂时不能退款，请联系客服',
         'traffic_exceeded' => '付款后使用的流量已超过可退款的上限',
+        'cancel_locked' => '这笔退款已经提交给支付渠道处理，不能撤销了',
     ];
 
     /**

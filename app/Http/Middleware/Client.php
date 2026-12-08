@@ -41,6 +41,10 @@ class Client
         if (!$user) {
             throw new ApiException('token is error', 403);
         }
+        // 注销冷静期里订阅链接立刻失效（撤回后原链接恢复可用）；注销执行时令牌已换掉，这里只是兜底
+        if ($user->deletion_due_at !== null || $user->account_deleted_at !== null) {
+            throw new ApiException('token is error', 403);
+        }
 
         Auth::setUser($user);
 

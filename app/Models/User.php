@@ -47,6 +47,8 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property int $created_at
  * @property int $updated_at
  * @property bool $commission_auto_check 是否自动计算佣金
+ * @property int|null $deletion_due_at 注销冷静期：预定执行注销的时间（见 AccountDeletionService）
+ * @property int|null $account_deleted_at 已自助注销（匿名化）的时间
  *
  * @property-read User|null $invite_user 邀请人信息
  * @property-read \App\Models\Plan|null $plan 用户订阅计划
@@ -79,6 +81,8 @@ class User extends Authenticatable
         'commission_rate' => 'float',
         'next_reset_at' => 'timestamp',
         'last_reset_at' => 'timestamp',
+        'deletion_due_at' => 'integer',
+        'account_deleted_at' => 'integer',
     ];
     protected $hidden = ['password'];
 

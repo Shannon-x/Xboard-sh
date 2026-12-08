@@ -7,6 +7,7 @@ use App\Services\Commission\InviteDiscount;
 use App\Services\Mcp\McpConfig;
 use App\Services\Plugin\HookManager;
 use App\Services\Recharge\RechargeConfig;
+use App\Services\AccountDeletion\AccountDeletionSettings;
 use App\Services\Refund\RefundSettings;
 use App\Utils\Dict;
 use App\Utils\Helper;
@@ -43,6 +44,8 @@ class CommController extends Controller
             // 自助退款：首页 / 套餐页的「N 小时内符合条件全额退款」宣传和服务条款里的退款条款只在打开时出现
             // （游客下单前就要看到，所以放在这里）。数字跟后台设置走，前端不写死
             ...RefundSettings::fromSettings()->toGuestArray(),
+            // 自助注销：开着时带上冷静期和存档保留期，服务条款和设置页的注销入口据此显示
+            ...AccountDeletionSettings::fromSettings()->toGuestArray(),
             // 保持向后兼容
             'is_recaptcha' => (int) admin_setting('captcha_enable', 0) ? 1 : 0,
             // 余额充值：开关、金额上下限（元）、赠送档位、快捷金额

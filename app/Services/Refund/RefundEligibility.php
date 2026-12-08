@@ -93,7 +93,9 @@ final class RefundEligibility
             return $deny('other_in_progress');
         }
         if ($settings->maxPerUser > 0
-            && RefundRequest::where('user_id', $user->id)->where('status', RefundRequest::STATUS_REFUNDED)->count() >= $settings->maxPerUser) {
+            // 同一邮箱以前注销掉的账号退过的也算（见 ReturningUser）
+            && RefundRequest::whereIn('user_id', \App\Services\AccountDeletion\ReturningUser::lineage($user))
+                ->where('status', RefundRequest::STATUS_REFUNDED)->count() >= $settings->maxPerUser) {
             return $deny('quota_reached');
         }
 

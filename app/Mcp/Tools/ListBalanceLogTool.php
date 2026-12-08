@@ -30,6 +30,7 @@ class ListBalanceLogTool extends McpTool
         BalanceLog::TYPE_COMMISSION_TRANSFER => '佣金转入',
         BalanceLog::TYPE_ADMIN_ADJUST => '客服调整',
         BalanceLog::TYPE_RECHARGE => '充值',
+        BalanceLog::TYPE_ACCOUNT_DELETED => '注销账号作废',
     ];
 
     public function schema(JsonSchema $schema): array

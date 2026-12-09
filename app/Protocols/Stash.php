@@ -9,6 +9,7 @@ use App\Utils\Helper;
 use Illuminate\Support\Facades\File;
 use App\Support\AbstractProtocol;
 use App\Models\Server;
+use App\Support\UserProxyGroups;
 
 class Stash extends AbstractProtocol
 {
@@ -221,6 +222,8 @@ class Stash extends AbstractProtocol
             }
         } while ($changed);
         $config['proxy-groups'] = array_values($config['proxy-groups']);
+        // 用户自建分组（节点页里建的），放法见 UserProxyGroups
+        $config = UserProxyGroups::applyToClash($config, $this->userProxyGroups($proxies));
         // 订阅域名走主选择组（找不到主组才直连），订阅域名被墙时开代理也能更新
         $config = SubscribeDomainRule::prepend($config, request()->header('Host'));
 

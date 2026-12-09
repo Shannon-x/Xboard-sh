@@ -6,6 +6,7 @@ use Illuminate\Support\Arr;
 use App\Support\AbstractProtocol;
 use App\Models\Server;
 use Log;
+use App\Support\UserProxyGroups;
 
 class SingBox extends AbstractProtocol
 {
@@ -187,6 +188,8 @@ class SingBox extends AbstractProtocol
         }
 
         $outbounds = array_merge($outbounds, $proxies);
+        // 用户自建分组（节点页里建的），放法见 UserProxyGroups
+        $outbounds = UserProxyGroups::applyToSingBox($outbounds, $this->userProxyGroups($tags));
         $this->config['outbounds'] = $outbounds;
         return $outbounds;
     }

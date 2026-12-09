@@ -4,6 +4,7 @@ namespace App\Mcp\Tools;
 
 use App\Models\User;
 use App\Services\ServerService;
+use App\Services\SubscribeSelection;
 use App\Services\UserService;
 use Laravel\Mcp\Request;
 use Laravel\Mcp\Response;
@@ -33,11 +34,13 @@ class ListNodesTool extends McpTool
             'rate' => (float) $s['rate'],
             'online' => (bool) ($s['is_online'] ?? false),
             'tags' => array_values((array) ($s['tags'] ?? [])),
+            // 用户在节点页取消勾选的节点不在订阅里（客户「少了节点」时先看这个）
+            'in_subscription' => SubscribeSelection::includes($user, (int) $s['id']),
         ])->values()->all();
         return self::result([
             'nodes' => $nodes,
             'online_count' => count(array_filter($nodes, fn ($n) => $n['online'])),
-            'note' => '倍率 ×2 表示用 1 GB 扣 2 GB。节点地址请在客户端里看。',
+            'note' => '倍率 ×2 表示用 1 GB 扣 2 GB。节点地址请在客户端里看。in_subscription 为 false 的节点是客户自己在网站「节点」页取消勾选的，订阅里没有，回到那一页勾上、客户端更新订阅即可。',
         ]);
     }
 }

@@ -411,6 +411,7 @@ final class AccountDeletionService
             'group_id' => null,
             'plan_options' => null,
             'admin_group_ids' => null,
+            'subscribe_prefs' => null,
             'transfer_enable' => 0,
             'transfer_topup' => 0,
             'last_login_ip' => null,

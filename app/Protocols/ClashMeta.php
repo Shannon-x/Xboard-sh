@@ -9,6 +9,7 @@ use App\Utils\Helper;
 use Illuminate\Support\Facades\File;
 use Symfony\Component\Yaml\Yaml;
 use App\Support\AbstractProtocol;
+use App\Support\UserProxyGroups;
 
 class ClashMeta extends AbstractProtocol
 {
@@ -333,6 +334,8 @@ class ClashMeta extends AbstractProtocol
             }
         } while ($changed);
         $config['proxy-groups'] = array_values($config['proxy-groups']);
+        // 用户自建分组（节点页里建的），放法见 UserProxyGroups
+        $config = UserProxyGroups::applyToClash($config, $this->userProxyGroups($proxies));
         $config = $this->buildRules($config);
 
         $yaml = Yaml::dump($config, 2, 4, Yaml::DUMP_EMPTY_ARRAY_AS_SEQUENCE);

@@ -243,5 +243,13 @@
     "The AI assistant is not available for this account": "这个账号暂时不能使用 AI 助手",
     "You can keep at most :count AI assistant tokens; revoke one first": "AI 助手令牌最多保留 :count 个，请先吊销一个",
     "This authorization request has expired; go back to your AI app and connect again": "授权请求已过期，请回到 AI 软件里重新点「连接」",
-    "Token does not exist": "令牌不存在或已吊销"
+    "Token does not exist": "令牌不存在或已吊销",
+    "Keep at least one node in your subscription": "订阅里至少要留一个节点",
+    "You can create up to :count groups": "最多建 :count 个分组",
+    "Invalid group": "分组格式不对",
+    "Group name \":name\" is used twice": "分组名「:name」重复了",
+    "Group name is required": "分组名不能为空",
+    "Group name can be up to :count characters": "分组名最多 :count 个字",
+    "Group name cannot contain , = / \\ \" ' ` [ ] { } |": "分组名里不能有 , = / \\ \" ' ` [ ] { } | 这些符号",
+    "\":name\" is reserved by clients, pick another group name": "「:name」是客户端自带的名字，换一个分组名吧"
 }

@@ -147,6 +147,10 @@ class UserRoute
             $router->post('/mcp/authorize/deny', [McpAuthorizeController::class, 'deny']);
             // Server
             $router->get('/server/fetch', [ServerController::class, 'fetch']);
+            // 订阅里放哪些节点、自建分组（两条都登记进 sufe-middleware-rs 的 pathname.rs）
+            $router->get('/server/selection', [ServerController::class, 'selection']);
+            $router->post('/server/selection/save', [ServerController::class, 'saveSelection'])
+                ->middleware('throttle:60,1');
             // Coupon
             $router->post('/coupon/check', [CouponController::class, 'check'])
                 ->middleware('throttle:coupon-check');

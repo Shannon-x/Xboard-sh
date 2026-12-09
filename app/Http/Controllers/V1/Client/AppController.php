@@ -4,6 +4,7 @@ namespace App\Http\Controllers\V1\Client;
 
 use App\Http\Controllers\Controller;
 use App\Services\ServerService;
+use App\Services\SubscribeSelection;
 use App\Services\UserService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\File;
@@ -17,7 +18,7 @@ class AppController extends Controller
         $user = $request->user();
         $userService = new UserService();
         if ($userService->isAvailable($user)) {
-            $servers = ServerService::getAvailableServers($user);
+            $servers = SubscribeSelection::filterServers($user, ServerService::getAvailableServers($user));
         }
         $defaultConfig = base_path() . '/resources/rules/app.clash.yaml';
         $customConfig = base_path() . '/resources/rules/custom.app.clash.yaml';

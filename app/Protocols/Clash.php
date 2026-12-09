@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\File;
 use Symfony\Component\Yaml\Yaml;
 use App\Support\AbstractProtocol;
 use App\Support\CertPinHelper;
+use App\Support\UserProxyGroups;
 
 class Clash extends AbstractProtocol
 {
@@ -141,6 +142,8 @@ class Clash extends AbstractProtocol
             }
         } while ($changed);
         $config['proxy-groups'] = array_values($config['proxy-groups']);
+        // 用户自建分组（节点页里建的），放法见 UserProxyGroups
+        $config = UserProxyGroups::applyToClash($config, $this->userProxyGroups($proxies));
 
         $config = $this->buildRules($config);
 

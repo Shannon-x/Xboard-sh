@@ -25,7 +25,11 @@ final class RefundQrRetention
         return max(0, (int) config('refund.qr.retention_days', 30));
     }
 
-    /** 现在到期该删的收款码（只含图还在的） */
+    /**
+     * 现在到期该删的收款码（只含图还在的）
+     *
+     * @return Builder<RefundQr>
+     */
     public static function due(int $now): Builder
     {
         $cutoff = $now - self::retentionDays() * 86400;

@@ -6,6 +6,7 @@ use App\Jobs\NodeUserSyncJob;
 use App\Models\User;
 use App\Services\PlanCustomizationService;
 use App\Services\TrafficResetService;
+use App\Support\NodeUserListCache;
 
 class UserObserver
 {
@@ -46,6 +47,7 @@ class UserObserver
     // 授予或撤销、换到包含组不同的套餐后，生效的增值组变了，增值节点的名单必须跟着变，
     // 否则要等下一次全量同步才生效（或永远不失效）。
     if ($user->isDirty(['group_id', 'uuid', 'speed_limit', 'device_limit', 'banned', 'expired_at', 'transfer_enable', 'u', 'd', 'plan_id', 'plan_options', 'admin_group_ids'])) {
+      NodeUserListCache::invalidateAfterCommit();
       $oldGroupId = $user->isDirty('group_id') ? $user->getOriginal('group_id') : null;
       $lostAddonGroups = [];
       if ($user->isDirty(['plan_options', 'admin_group_ids', 'plan_id'])) {
@@ -75,11 +77,13 @@ class UserObserver
       PlanCustomizationService::forgetAddonMembershipCache();
     }
     $this->recalculateNextResetAt($user);
+    NodeUserListCache::invalidateAfterCommit();
     NodeUserSyncJob::dispatch($user->id, 'created')->afterCommit();
   }
 
   public function deleted(User $user): void
   {
+    NodeUserListCache::invalidateAfterCommit();
     // 增值节点的名单也要把他清掉，不能只清基础组。
     $addonGroups = $user->addonGroupIds();
     if ($addonGroups !== []) {

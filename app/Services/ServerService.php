@@ -9,6 +9,7 @@ use App\Models\User;
 use App\Services\PlanCustomizationService;
 use App\Services\Plugin\HookManager;
 use App\Support\NodeRuntimeMetrics;
+use App\Support\NodeUserListCache;
 use App\Utils\CacheKey;
 use App\Utils\Helper;
 use Illuminate\Support\Collection;
@@ -109,8 +110,7 @@ class ServerService
     }
 
     /**
-     * 根据权限组获取可用的用户列表
-     * @param array $groupIds
+     * 根据权限组获取可用的用户列表。同组合的节点共用几秒内的同一份结果（见 NodeUserListCache）。
      * @return Collection
      */
     public static function getAvailableUsers(Server $node)
@@ -119,7 +119,16 @@ class ServerService
         if (empty($groupIds)) {
             return collect();
         }
+        $users = NodeUserListCache::remember($groupIds, fn () => self::queryAvailableUsers($groupIds));
+        // 插件钩子按节点算，放在缓存外面
+        return HookManager::filter('server.users.get', $users, $node);
+    }
 
+    /**
+     * @param list<int> $groupIds
+     */
+    private static function queryAvailableUsers(array $groupIds): Collection
+    {
         // 288 个节点每分钟各拉一次名单，这条查询的形状直接决定 MySQL 负载。
         // 最多三条独立查询在 PHP 里按 id 去重，而不是一条大 OR（OR 会让索引失效退化成全表扫）：
         //   ① 基础分支 whereIn(group_id) —— 走 idx_v2_user_group_id；
@@ -178,7 +187,7 @@ class ServerService
             }
         }
 
-        return HookManager::filter('server.users.get', $users, $node);
+        return $users;
     }
 
     /**

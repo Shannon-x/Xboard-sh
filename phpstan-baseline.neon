@@ -859,12 +859,6 @@ parameters:
 			path: app/Services/RestockNotifier.php
 
 		-
-			message: '#^PHPDoc tag @param references unknown parameter\: \$groupIds$#'
-			identifier: parameter.notFound
-			count: 1
-			path: app/Services/ServerService.php
-
-		-
 			message: '#^Call to function method_exists\(\) with ZipArchive and ''getExternalAttribut…'' will always evaluate to true\.$#'
 			identifier: function.alreadyNarrowedType
 			count: 1

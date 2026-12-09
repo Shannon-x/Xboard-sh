@@ -2,6 +2,7 @@
 
 namespace App\Services\Refund;
 
+use App\Services\TicketAttachment\AttachmentConfig;
 use App\Services\TicketAttachment\Storage\S3AttachmentStorage;
 use GuzzleHttp\Client;
 use GuzzleHttp\ClientInterface;
@@ -9,12 +10,14 @@ use Illuminate\Support\Facades\Log;
 use RuntimeException;
 
 /**
- * 收款码图片放在哪（config/refund.php 的 qr.s3）。
+ * 收款码图片放在哪：和工单附件共用同一个 S3 桶（后台「工单附件 → 存储」里的那套设置），
+ * 放在桶里单独的前缀下（config('refund.qr.prefix')，默认 refund-qr/），和附件的前缀分开。
  *
- * 配了 S3 就放进私有桶，库里（v2_refund_qr）只留对象 key；没配全时照旧把 base64 存在库里，
- * 免得新版本先上线、凭据还没填的那段时间用户交不了申请。读图一律经后端：后台详情拿 data URL，
- * 机器人拿原始字节，都不给桶的直链，所以桶不需要公开读。
+ * 工单附件用的是 S3 时，收款码进桶，库里（v2_refund_qr）只留对象 key；工单附件存本地（或 S3 没填全）时
+ * 照旧把 base64 存在库里。读图一律经后端：后台详情拿 data URL，机器人拿原始字节，都不给桶的直链，
+ * 所以不需要桶公开读；附件那边若配了公开访问地址（public_url），refund:qr-storage 会提示桶是公开的。
  *
+ * 工单附件的清理（ticket:clean-attachments）按库里的附件记录删，不会扫桶，碰不到收款码。
  * S3 调用复用工单附件的 SigV4 客户端（S3AttachmentStorage），不另外引 SDK。
  * 超时比附件短：机器人取图自己只等 20 秒，过了就退回发纯文字卡片。
  */
@@ -26,16 +29,16 @@ class RefundQrStorage
     private const TIMEOUT = 8;
     private const CONNECT_TIMEOUT = 4;
 
-    /** @var array{endpoint:string,region:string,bucket:string,access_key:string,secret_key:string,path_style:bool,prefix:string} */
+    /** @var array{endpoint:string,region:string,bucket:string,access_key:string,secret_key:string,path_style:bool,prefix:string,public_url:string} */
     private readonly array $config;
     private ?S3AttachmentStorage $s3 = null;
 
     /**
-     * @param array<string,mixed>|null $config 不传读 config('refund.qr.s3')
+     * @param array<string,mixed>|null $config 不传就用工单附件的 S3 设置（见 fromTicketAttachments）
      */
     public function __construct(?array $config = null, private readonly ?ClientInterface $http = null)
     {
-        $config ??= (array) config('refund.qr.s3', []);
+        $config ??= self::fromTicketAttachments();
         $this->config = [
             'endpoint' => rtrim(trim((string) ($config['endpoint'] ?? '')), '/'),
             'region' => trim((string) ($config['region'] ?? '')) ?: 'auto',
@@ -44,7 +47,23 @@ class RefundQrStorage
             'secret_key' => trim((string) ($config['secret_key'] ?? '')),
             'path_style' => (bool) ($config['path_style'] ?? true),
             'prefix' => trim((string) ($config['prefix'] ?? 'refund-qr'), " /\t\n\r"),
+            'public_url' => rtrim(trim((string) ($config['public_url'] ?? '')), '/'),
         ];
+    }
+
+    /**
+     * 工单附件的桶：附件驱动是 S3 时取它的 endpoint / 桶 / 密钥，前缀换成收款码自己的；
+     * 附件存本地时返回空配置（收款码存库里）。
+     *
+     * @return array<string,mixed>
+     */
+    public static function fromTicketAttachments(): array
+    {
+        $attachments = AttachmentConfig::fromSettings();
+        if ($attachments->driver !== AttachmentConfig::DRIVER_S3) {
+            return [];
+        }
+        return ['prefix' => (string) config('refund.qr.prefix', 'refund-qr')] + $attachments->s3;
     }
 
     public static function make(): self
@@ -54,7 +73,8 @@ class RefundQrStorage
 
     public function driver(): string
     {
-        foreach (['endpoint', 'bucket', 'access_key', 'secret_key'] as $required) {
+        // endpoint 可以空着：S3AttachmentStorage 会用 AWS 的 s3.<region>.amazonaws.com
+        foreach (['bucket', 'access_key', 'secret_key'] as $required) {
             if ($this->config[$required] === '') {
                 return self::DRIVER_DB;
             }
@@ -70,17 +90,19 @@ class RefundQrStorage
     /**
      * 给 refund:qr-storage 显示用：不含密钥。
      *
-     * @return array{driver:string,endpoint:string,bucket:string,prefix:string,region:string}
+     * @return array{driver:string,endpoint:string,bucket:string,prefix:string,region:string,public:bool}
      */
     public function describe(): array
     {
-        $host = (string) (parse_url($this->config['endpoint'], PHP_URL_HOST) ?: $this->config['endpoint']);
+        $endpoint = $this->config['endpoint'] !== '' ? $this->config['endpoint'] : "https://s3.{$this->config['region']}.amazonaws.com";
         return [
             'driver' => $this->driver(),
-            'endpoint' => $host,
+            'endpoint' => (string) (parse_url($endpoint, PHP_URL_HOST) ?: $endpoint),
             'bucket' => $this->config['bucket'],
             'prefix' => $this->config['prefix'],
             'region' => $this->config['region'],
+            // 工单附件配了公开访问地址，说明这个桶对外可读（收款码 key 是随机的、不列目录，但知道 key 就能看）
+            'public' => $this->config['public_url'] !== '',
         ];
     }
 
@@ -132,9 +154,10 @@ class RefundQrStorage
     private function s3(): S3AttachmentStorage
     {
         if (!$this->usesS3()) {
-            throw new RuntimeException('收款码的 S3 存储没有配置（REFUND_QR_S3_ENDPOINT / BUCKET / ACCESS_KEY / SECRET_KEY）');
+            throw new RuntimeException('工单附件没有用 S3 存储（后台「工单附件 → 存储」），收款码没有桶可放');
         }
-        return $this->s3 ??= new S3AttachmentStorage($this->config + ['public_url' => ''], $this->http ?? new Client([
+        // public_url 不传给客户端：收款码从不生成直链，一律经后端读
+        return $this->s3 ??= new S3AttachmentStorage(['public_url' => ''] + $this->config, $this->http ?? new Client([
             'timeout' => self::TIMEOUT,
             'connect_timeout' => self::CONNECT_TIMEOUT,
             'http_errors' => false,

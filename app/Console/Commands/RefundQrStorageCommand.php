@@ -32,15 +32,18 @@ class RefundQrStorageCommand extends Command
         $info = $storage->describe();
 
         if ($info['driver'] === RefundQrStorage::DRIVER_S3) {
-            $this->info("存储：S3 桶 {$info['bucket']}（{$info['endpoint']}，前缀 {$info['prefix']}/）");
+            $this->info("存储：工单附件的 S3 桶 {$info['bucket']}（{$info['endpoint']}，前缀 {$info['prefix']}/）");
+            if ($info['public']) {
+                $this->warn('注意：工单附件配了公开访问地址，这个桶对外可读。收款码的 key 是随机的、面板不给直链，但知道 key 就能看；建议关掉公开访问、附件改用后端中转');
+            }
         } else {
-            $this->warn('存储：数据库（REFUND_QR_S3_ENDPOINT / BUCKET / ACCESS_KEY / SECRET_KEY 没填全，新收款码仍存进数据库）');
+            $this->warn('存储：数据库（工单附件没有用 S3，或 S3 的桶 / 密钥没填全，新收款码仍存进数据库）');
         }
         $this->line('已退款 / 已拒绝的收款码保留 ' . RefundQrRetention::retentionDays() . ' 天');
 
         if ($this->option('probe')) {
             if (!$storage->usesS3()) {
-                $this->error('没有配置 S3，无从检查');
+                $this->error('工单附件没有用 S3，无从检查');
                 return self::FAILURE;
             }
             try {
@@ -54,7 +57,7 @@ class RefundQrStorageCommand extends Command
 
         if ($this->option('migrate')) {
             if (!$storage->usesS3()) {
-                $this->error('没有配置 S3，不能搬');
+                $this->error('工单附件没有用 S3，没有桶可搬');
                 return self::FAILURE;
             }
             $status = $this->migrate($storage, (bool) $this->option('dry-run'));

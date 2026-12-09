@@ -204,6 +204,35 @@ class RefundQrObjectStorageTest extends TestCase
         $this->assertArrayNotHasKey('data', $qr->toArray(), '序列化时不带 base64');
     }
 
+    public function test_storage_follows_the_ticket_attachment_bucket(): void
+    {
+        $s3 = [
+            'ticket_attachment_s3_endpoint' => 'https://acct.r2.cloudflarestorage.com/',
+            'ticket_attachment_s3_bucket' => 'tickets',
+            'ticket_attachment_s3_access_key' => 'AK',
+            'ticket_attachment_s3_secret_key' => 'SK',
+            'ticket_attachment_s3_prefix' => 'ticket-attachments',
+        ];
+        // 附件存本地：收款码存库里，哪怕 S3 那几项填着
+        admin_setting($s3 + ['ticket_attachment_driver' => 'local']);
+        $this->assertSame(RefundQrStorage::DRIVER_DB, (new RefundQrStorage())->driver());
+
+        // 附件用 S3：同一个桶、同一套密钥，前缀换成收款码自己的
+        admin_setting(['ticket_attachment_driver' => 's3']);
+        $info = (new RefundQrStorage())->describe();
+        $this->assertSame(['driver' => 's3', 'endpoint' => 'acct.r2.cloudflarestorage.com', 'bucket' => 'tickets', 'prefix' => 'refund-qr', 'region' => 'auto', 'public' => false], $info);
+        $this->artisan('refund:qr-storage')->expectsOutputToContain('工单附件的 S3 桶 tickets')->doesntExpectOutputToContain('对外可读')->assertExitCode(0);
+
+        // 附件配了公开访问地址：提示桶是公开的
+        admin_setting(['ticket_attachment_s3_public_url' => 'https://cdn.example.test']);
+        $this->assertTrue((new RefundQrStorage())->describe()['public']);
+        $this->artisan('refund:qr-storage')->expectsOutputToContain('对外可读')->assertExitCode(0);
+
+        // 密钥没填全：存库里
+        admin_setting(['ticket_attachment_s3_secret_key' => '']);
+        $this->assertSame(RefundQrStorage::DRIVER_DB, (new RefundQrStorage())->driver());
+    }
+
     public function test_application_puts_the_image_in_the_bucket_and_panel_and_bot_read_it_through_the_backend(): void
     {
         $this->useBucket();
@@ -315,7 +344,7 @@ class RefundQrObjectStorageTest extends TestCase
 
     public function test_probe_checks_write_read_delete(): void
     {
-        $this->artisan('refund:qr-storage', ['--probe' => true])->expectsOutputToContain('没有配置 S3')->assertExitCode(1);
+        $this->artisan('refund:qr-storage', ['--probe' => true])->expectsOutputToContain('工单附件没有用 S3')->assertExitCode(1);
         $this->useBucket();
         $this->artisan('refund:qr-storage', ['--probe' => true])->expectsOutputToContain('S3 检查通过')->assertExitCode(0);
         $this->assertSame([], $this->objects, '探针对象删掉了');

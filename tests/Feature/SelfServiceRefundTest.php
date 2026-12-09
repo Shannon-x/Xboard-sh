@@ -400,7 +400,7 @@ class SelfServiceRefundTest extends TestCase
 
         // 默认关着：套餐变更不能自助退
         $this->assertSame('type_unsupported', RefundEligibility::check($user, $change)['reason']);
-        admin_setting(['refund_upgrade' => 1]);
+        admin_setting(['refund_upgrade' => 1, 'refund_traffic_limit_mb' => 51200]);
         $ok = RefundEligibility::check($user, $change);
         $this->assertTrue($ok['eligible']);
         $this->assertSame(1678, $ok['amount_total'], '退这一单实付的差价和手续费');

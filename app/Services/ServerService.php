@@ -82,13 +82,7 @@ class ServerService
         if ($groupIds === []) {
             return [];
         }
-        $servers = Server::where(function ($query) use ($groupIds) {
-                foreach ($groupIds as $groupId) {
-                    $query->orWhereJsonContains('group_ids', (string) $groupId);
-                }
-            })
-            ->where('show', true)
-            ->orderBy('sort', 'ASC')
+        $servers = self::availableServersQuery($groupIds)
             ->get()
             ->append(['last_check_at', 'last_push_at', 'online', 'is_online', 'available_status', 'cache_key', 'server_key']);
 
@@ -107,6 +101,35 @@ class ServerService
         })->toArray();
 
         return $servers;
+    }
+
+    /**
+     * 用户能看到的节点 id（顺序同 getAvailableServers），不算密码、不读缓存，给保存节点选择时校验用。
+     *
+     * @return list<int>
+     */
+    public static function availableServerIds(User $user): array
+    {
+        $groupIds = $user->effectiveGroupIds();
+        if ($groupIds === []) {
+            return [];
+        }
+        return self::availableServersQuery($groupIds)->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
+    }
+
+    /**
+     * @param array<int, int|string> $groupIds
+     * @return \Illuminate\Database\Eloquent\Builder<Server>
+     */
+    private static function availableServersQuery(array $groupIds): \Illuminate\Database\Eloquent\Builder
+    {
+        return Server::where(function ($query) use ($groupIds) {
+                foreach ($groupIds as $groupId) {
+                    $query->orWhereJsonContains('group_ids', (string) $groupId);
+                }
+            })
+            ->where('show', true)
+            ->orderBy('sort', 'ASC');
     }
 
     /**

@@ -8,6 +8,7 @@ use App\Protocols\General;
 use App\Services\Plugin\HookManager;
 use App\Services\EmailVerification;
 use App\Services\ServerService;
+use App\Services\SubscribeSelection;
 use App\Services\UserService;
 use App\Utils\Helper;
 use Illuminate\Http\Request;
@@ -56,6 +57,8 @@ class ClientController extends Controller
     {
         if ($servers === null) {
             $servers = ServerService::getAvailableServers($user);
+            // 用户在节点页取消勾选的节点不进订阅（自建分组在各协议类里加，见 UserProxyGroups）
+            $servers = SubscribeSelection::filterServers($user, $servers);
             $servers = HookManager::filter('client.subscribe.servers', $servers, $user, $request);
         }
 
@@ -196,7 +199,7 @@ class ClientController extends Controller
         if (!isset($servers[0]))
             return;
         if ($rejectServerCount > 0) {
-            array_unshift($servers, array_merge($servers[0], [
+            array_unshift($servers, array_merge($servers[0], ['_info' => true,
                 'name' => "过滤掉{$rejectServerCount}条线路",
             ]));
         }
@@ -208,15 +211,15 @@ class ClientController extends Controller
         $expiredDate = $user['expired_at'] ? date('Y-m-d', $user['expired_at']) : __('长期有效');
         $userService = new UserService();
         $resetDay = $userService->getResetDay($user);
-        array_unshift($servers, array_merge($servers[0], [
+        array_unshift($servers, array_merge($servers[0], ['_info' => true,
             'name' => "套餐到期：{$expiredDate}",
         ]));
         if ($resetDay) {
-            array_unshift($servers, array_merge($servers[0], [
+            array_unshift($servers, array_merge($servers[0], ['_info' => true,
                 'name' => "距离下次重置剩余：{$resetDay} 天",
             ]));
         }
-        array_unshift($servers, array_merge($servers[0], [
+        array_unshift($servers, array_merge($servers[0], ['_info' => true,
             'name' => "剩余流量：{$remainingTraffic}",
         ]));
     }

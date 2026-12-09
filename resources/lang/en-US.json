@@ -243,5 +243,13 @@
     "The AI assistant is not available for this account": "The AI assistant is not available for this account",
     "You can keep at most :count AI assistant tokens; revoke one first": "You can keep at most :count AI assistant tokens; revoke one first",
     "This authorization request has expired; go back to your AI app and connect again": "This authorization request has expired; go back to your AI app and connect again",
-    "Token does not exist": "Token does not exist or has been revoked"
+    "Token does not exist": "Token does not exist or has been revoked",
+    "Keep at least one node in your subscription": "Keep at least one node in your subscription",
+    "You can create up to :count groups": "You can create up to :count groups",
+    "Invalid group": "Invalid group",
+    "Group name \":name\" is used twice": "Group name \":name\" is used twice",
+    "Group name is required": "Group name is required",
+    "Group name can be up to :count characters": "Group name can be up to :count characters",
+    "Group name cannot contain , = / \\ \" ' ` [ ] { } |": "Group name cannot contain , = / \\ \" ' ` [ ] { } |",
+    "\":name\" is reserved by clients, pick another group name": "\":name\" is reserved by clients, pick another group name"
 }

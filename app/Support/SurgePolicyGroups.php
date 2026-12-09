@@ -83,15 +83,19 @@ class SurgePolicyGroups
     private bool $smart;
     /** @var array<string, array{type:string, members:string[], params:string}> 有序 */
     private array $groups = [];
+    /** @var list<array{name:string, auto:bool, members:list<string>}> 用户自建分组（SubscribeSelection::clientGroups） */
+    private array $userGroups;
 
     /**
      * @param string[] $names 已经确定下发给这个 Surge 的节点名（顺序即面板排序）
      * @param bool $smart 客户端支持 smart 组（Surge 6 内核 6.12.0+ 一定支持）时，地区/线路的自动组用 smart
+     * @param list<array{name:string, auto:bool, members:list<string>}> $userGroups 用户自建分组，放法见 UserProxyGroups
      */
-    public function __construct(array $names, bool $smart = false)
+    public function __construct(array $names, bool $smart = false, array $userGroups = [])
     {
         $this->names = array_values(array_unique(array_filter($names, fn($n) => is_string($n) && $n !== '')));
         $this->smart = $smart;
+        $this->userGroups = $userGroups;
     }
 
     /**
@@ -253,7 +257,39 @@ class SurgePolicyGroups
         // 兜底：没命中任何规则的流量，默认跟主选择走，客户可以改成直连
         $groups[self::FINAL] = ['type' => 'select', 'params' => '', 'members' => [self::MAIN, self::AUTO, 'DIRECT']];
 
-        $this->groups = $this->prune($groups);
+        $this->groups = $this->withUserGroups($this->prune($groups));
+    }
+
+    /**
+     * 用户自建分组：定义紧跟 Proxy；Proxy 里加在地区 / 线路组后面、DIRECT 前面；
+     * AI、电报、流媒体、兜底这些引用 Proxy 的组里加在 Proxy 后面。默认项都不变。
+     */
+    private function withUserGroups(array $groups): array
+    {
+        if ($this->userGroups === []) {
+            return $groups;
+        }
+        $userGroups = UserProxyGroups::uniqueNames($this->userGroups, array_merge(array_keys($groups), $this->names));
+        $names = array_column($userGroups, 'name');
+        $groupSet = array_flip(array_keys($groups));
+        $out = [];
+        foreach ($groups as $name => $g) {
+            if ($g['type'] === 'select') {
+                $g['members'] = $name === self::MAIN
+                    ? UserProxyGroups::insertAfterLeadingGroups($g['members'], $names, $groupSet)
+                    : UserProxyGroups::insertAfter($g['members'], $names, self::MAIN);
+            }
+            $out[$name] = $g;
+            if ($name === self::MAIN) {
+                foreach ($userGroups as $user) {
+                    $out[$user['name']] = $user['auto']
+                        ? ['type' => 'url-test', 'members' => $user['members'],
+                            'params' => 'url=' . self::TEST_URL . ', interval=600, timeout=5, tolerance=100']
+                        : ['type' => 'select', 'members' => $user['members'], 'params' => ''];
+                }
+            }
+        }
+        return $out;
     }
 
     /**

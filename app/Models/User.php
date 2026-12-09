@@ -70,6 +70,7 @@ class User extends Authenticatable
     protected $casts = [
         'plan_options' => 'array',
         'admin_group_ids' => 'array',
+        'subscribe_prefs' => 'array',
         'created_at' => 'timestamp',
         'updated_at' => 'timestamp',
         'banned' => 'boolean',

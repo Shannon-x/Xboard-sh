@@ -4,6 +4,7 @@ namespace App\Support;
 
 use App\Models\Server;
 use App\Services\Plugin\HookManager;
+use App\Services\SubscribeSelection;
 
 abstract class AbstractProtocol
 {
@@ -121,6 +122,20 @@ abstract class AbstractProtocol
      * @return mixed
      */
     abstract public function handle();
+
+    /**
+     * 用户自建分组，成员换成这份配置里实际写进去的节点名（见 SubscribeSelection::clientGroups）。
+     *
+     * @param list<string> $emittedNames
+     * @return list<array{name: string, auto: bool, members: list<string>}>
+     */
+    protected function userProxyGroups(array $emittedNames): array
+    {
+        if (empty($this->user)) {
+            return [];
+        }
+        return SubscribeSelection::clientGroups($this->user, $this->servers, $emittedNames);
+    }
 
     /**
      * 根据客户端版本过滤不兼容的服务器

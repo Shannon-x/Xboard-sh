@@ -45,6 +45,7 @@ class RefundController extends Controller
         'cancel_locked' => '这笔退款已经提交给支付渠道处理，不能撤销了',
         'qr_required' => '请上传您的支付宝或微信收款码',
         'qr_invalid' => '收款码图片无法识别，请换一张清晰的截图',
+        'qr_upload_failed' => '收款码暂时没能保存，请稍后再试',
     ];
 
     /**

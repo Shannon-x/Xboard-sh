@@ -89,6 +89,8 @@ class Kernel extends ConsoleKernel
         $schedule->command('abuse:digest', ['--once-per-day'])->everyFifteenMinutes()->between('9:00', '23:59')->onOneServer()->withoutOverlapping(30)->runInBackground();
         // 收据 / 账单归档：收据 PDF 过保留期只删文件（可重建），已结清 / 失效的旧账单连记录删，防止归档无限膨胀
         $schedule->command('billing:prune-documents')->dailyAt('3:40')->onOneServer()->withoutOverlapping(120)->runInBackground();
+        // 退款收款码：已结束过了保留期、用户撤销、账号注销的删掉（图在 S3 桶里，见 docs/self-service-refund.md）
+        $schedule->command('refund:prune-qr')->dailyAt('3:45')->onOneServer()->withoutOverlapping(60)->runInBackground();
         // 失败任务表（failed_jobs）：原来从不清理，一张卡住的单两天就能刷几百条。保留 30 天，
         // 比 Horizon 的失败记录（7 天）长，SMTP 配置坏了之类的整批失败修好后还来得及 queue:retry
         $schedule->command('queue:prune-failed', ['--hours' => 720])->dailyAt('3:30')->onOneServer()->withoutOverlapping(60)->runInBackground();

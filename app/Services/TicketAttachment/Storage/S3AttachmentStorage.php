@@ -95,6 +95,13 @@ final class S3AttachmentStorage implements AttachmentStorage
         $this->assertStatus($response, [200, 201], 'PUT');
     }
 
+    /** 内存里的内容直接写成对象（退款收款码用，见 App\Services\Refund\RefundQrStorage）。失败抛异常。 */
+    public function putContents(string $key, string $contents, string $mime): void
+    {
+        $response = $this->send('PUT', $key, ['content-type' => $mime], hash('sha256', $contents), $contents);
+        $this->assertStatus($response, [200, 201], 'PUT');
+    }
+
     public function delete(string $key): void
     {
         $response = $this->send('DELETE', $key);
@@ -191,7 +198,7 @@ final class S3AttachmentStorage implements AttachmentStorage
 
     /**
      * @param array<string,string> $headers
-     * @param resource|null $body
+     * @param resource|string|null $body
      */
     private function send(
         string $method,

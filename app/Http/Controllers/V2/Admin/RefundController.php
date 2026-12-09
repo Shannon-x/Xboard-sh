@@ -13,6 +13,7 @@ use App\Services\Refund\RefundQueue;
 use App\Services\Refund\RefundService;
 use App\Services\Refund\RefundSettings;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 
 /**
@@ -58,6 +59,7 @@ class RefundController extends Controller
 
     /**
      * 用户上传的收款码。单独一个接口按需取（一张一两百 KB），详情和操作结果里只带 has_qr。
+     * 图在私有 S3 桶里，由这里取出来转成 data URL，不给桶的直链。
      */
     public function qr(Request $request)
     {
@@ -66,8 +68,17 @@ class RefundController extends Controller
         if (!$qr) {
             return $this->fail([400, '这笔退款没有收款码']);
         }
+        if ($qr->isPurged()) {
+            return $this->fail([400, '收款码已在 ' . date('Y-m-d', (int) $qr->purged_at) . ' 按保留期删除']);
+        }
+        try {
+            $dataUrl = $qr->dataUrl();
+        } catch (\RuntimeException $e) {
+            Log::warning('[refund] 后台取收款码失败', ['refund_id' => $qr->refund_id, 'error' => mb_substr($e->getMessage(), 0, 300)]);
+            return $this->fail([500, '收款码暂时取不到，请稍后再试']);
+        }
         return $this->success([
-            'data_url' => $qr->dataUrl(),
+            'data_url' => $dataUrl,
             'width' => (int) $qr->width,
             'height' => (int) $qr->height,
             'uploaded_at' => (int) $qr->created_at,

@@ -75,6 +75,8 @@ final class RefundPresenter
         $meta = (array) ($refund->meta ?? []);
         $verification = PaymentVerification::where('subject_type', PaymentVerification::SUBJECT_ORDER)
             ->where('subject_id', $refund->order_id)->first(['verdict', 'gateway_status', 'refunded_at', 'checked_at']);
+        // 只取有没有、删没删，不把图（库里的 base64）带出来
+        $qr = RefundQr::whereKey($refund->id)->first(['refund_id', 'purged_at']);
 
         return [
             'id' => (int) $refund->id,
@@ -96,8 +98,9 @@ final class RefundPresenter
             'payment_name' => $refund->payment_name,
             'callback_no' => $refund->callback_no,
             'api_trade_no' => $refund->api_trade_no,
-            // 收款码本身只在详情里给（RefundController::detail），列表只说有没有
-            'has_qr' => RefundQr::whereKey($refund->id)->exists(),
+            // 收款码本身只在详情里给（RefundController::qr），列表只说有没有；过了保留期删掉的给删除时间
+            'has_qr' => $qr !== null && $qr->purged_at === null,
+            'qr_purged_at' => $qr?->purged_at,
             'paid_at' => (int) $refund->paid_at,
             'requested_at' => (int) $refund->created_at,
             'claimed_at' => $refund->claimed_at ? (int) $refund->claimed_at : null,
@@ -210,7 +213,7 @@ final class RefundPresenter
             'callback_no' => $refund->callback_no,
             'api_trade_no' => $refund->api_trade_no,
             // 有收款码时机器人用 GET /refund-bot/qr?id= 取图，卡片以图片 + 说明文字的形式发出
-            'has_qr' => RefundQr::whereKey($refund->id)->exists(),
+            'has_qr' => RefundQr::availableFor((int) $refund->id),
             'payment_name' => $refund->payment_name,
             // 要原路退回的金额，以及这笔订单当时在网关实付了多少（手续费不退时两者不同，支付商按前者做部分退款）
             'amount_cash' => (int) $refund->amount_cash,

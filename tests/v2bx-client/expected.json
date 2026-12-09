@@ -1,0 +1,733 @@
+{
+  "Nodes": [
+    {
+      "Node": "1 vless",
+      "Config": {
+        "Id": 1,
+        "Type": "vless",
+        "Security": 2,
+        "PushInterval": 60000000000,
+        "PullInterval": 60000000000,
+        "RawDNS": {
+          "DNSMap": {
+            "3": {
+              "address": "1.1.1.1",
+              "domains": [
+                "domain:resolved.example"
+              ]
+            }
+          },
+          "DNSJson": ""
+        },
+        "Rules": {
+          "Regexp": [
+            "(^|\\.)blocked\\.example$"
+          ],
+          "Protocol": [
+            "bittorrent"
+          ],
+          "InboundIP": [
+            "10.0.0.0/8",
+            "192.168.0.0/16"
+          ],
+          "InboundPort": [
+            "25",
+            "6881-6889"
+          ],
+          "RouteRules": [
+            {
+              "Type": "ip",
+              "Match": [
+                "203.0.113.0/24"
+              ],
+              "OutboundTag": "warp",
+              "RawOutbound": ""
+            },
+            {
+              "Type": "domain",
+              "Match": [
+                "domain:routed.example"
+              ],
+              "OutboundTag": "warp",
+              "RawOutbound": "{\"tag\":\"warp\",\"protocol\":\"socks\",\"settings\":{\"servers\":[{\"address\":\"127.0.0.1\",\"port\":40000}]}}"
+            }
+          ],
+          "DefaultOut": "warp",
+          "RawDefaultOut": ""
+        },
+        "DeviceOnlineMinTraffic": 0,
+        "NodeReportMinTraffic": 0,
+        "CertInfo": null,
+        "VAllss": {
+          "host": "",
+          "server_port": 443,
+          "routes": null,
+          "base_config": null,
+          "tls": 2,
+          "tls_settings": {
+            "server_name": "www.example.com",
+            "dest": "",
+            "server_port": "443",
+            "short_id": "6ba85179e30d4fc2",
+            "private_key": "gKQ1dX9J0y2m3n4b5v6c7x8z9a0s1d2f3g4h5j6k7l8",
+            "mldsa65Seed": "",
+            "xver": "0",
+            "cert_mode": "",
+            "cert_file": "",
+            "key_file": "",
+            "tls_cert": "",
+            "tls_key": "",
+            "provider": "",
+            "email": "",
+            "dns_env": "",
+            "reject_unknown_sni": null,
+            "pinned_peer_cert_sha256": ""
+          },
+          "tlsSettings": null,
+          "network": "tcp",
+          "network_settings": null,
+          "networkSettings": null,
+          "encryption": "",
+          "encryption_settings": {
+            "mode": "",
+            "ticket": "",
+            "server_padding": "",
+            "private_key": ""
+          },
+          "server_name": "",
+          "flow": "xtls-rprx-vision"
+        },
+        "Shadowsocks": null,
+        "Trojan": null,
+        "Tuic": null,
+        "AnyTls": null,
+        "Hysteria": null,
+        "Hysteria2": null,
+        "Common": {
+          "host": "",
+          "server_port": 443,
+          "server_name": "",
+          "routes": null,
+          "base_config": null
+        }
+      },
+      "Users": [
+        {
+          "id": 1,
+          "uuid": "00000000-0000-4000-8000-000000000001",
+          "speed_limit": 50,
+          "device_limit": 2
+        },
+        {
+          "id": 2,
+          "uuid": "00000000-0000-4000-8000-000000000002",
+          "speed_limit": 0,
+          "device_limit": 0
+        },
+        {
+          "id": 3,
+          "uuid": "00000000-0000-4000-8000-000000000003",
+          "speed_limit": 0,
+          "device_limit": 1
+        }
+      ]
+    },
+    {
+      "Node": "2 vless",
+      "Config": {
+        "Id": 2,
+        "Type": "vless",
+        "Security": 1,
+        "PushInterval": 60000000000,
+        "PullInterval": 60000000000,
+        "RawDNS": {
+          "DNSMap": {},
+          "DNSJson": ""
+        },
+        "Rules": {
+          "Regexp": null,
+          "Protocol": null,
+          "InboundIP": null,
+          "InboundPort": null,
+          "RouteRules": null,
+          "DefaultOut": "",
+          "RawDefaultOut": ""
+        },
+        "DeviceOnlineMinTraffic": 0,
+        "NodeReportMinTraffic": 0,
+        "CertInfo": {
+          "CertMode": "dns",
+          "CertDomain": "ws.example.com",
+          "CertFile": "",
+          "KeyFile": "",
+          "TlsCert": "",
+          "TlsKey": "",
+          "Provider": "cloudflare",
+          "Email": "",
+          "DNSEnv": {
+            "CF_DNS_API_TOKEN": "example",
+            "CF_ZONE": "example.com"
+          },
+          "RejectUnknownSni": true,
+          "PinnedPeerCertSha256": ""
+        },
+        "VAllss": {
+          "host": "",
+          "server_port": 8443,
+          "routes": null,
+          "base_config": null,
+          "tls": 1,
+          "tls_settings": {
+            "server_name": "ws.example.com",
+            "dest": "",
+            "server_port": "",
+            "short_id": "",
+            "private_key": "",
+            "mldsa65Seed": "",
+            "xver": "0",
+            "cert_mode": "dns",
+            "cert_file": "",
+            "key_file": "",
+            "tls_cert": "",
+            "tls_key": "",
+            "provider": "cloudflare",
+            "email": "",
+            "dns_env": "CF_DNS_API_TOKEN=example,CF_ZONE=example.com",
+            "reject_unknown_sni": true,
+            "pinned_peer_cert_sha256": ""
+          },
+          "tlsSettings": null,
+          "network": "ws",
+          "network_settings": {
+            "path": "\/ws",
+            "headers": {
+              "Host": "ws.example.com"
+            }
+          },
+          "networkSettings": null,
+          "encryption": "mlkem768x25519plus",
+          "encryption_settings": {
+            "mode": "native",
+            "ticket": "600s",
+            "server_padding": "100-111-1111.75-0-111.50-0-3333",
+            "private_key": "oJ7mN2bV5cX8zL1kH4gF6dS9aP0qW3eR5tY7uI8oP1a"
+          },
+          "server_name": "",
+          "flow": ""
+        },
+        "Shadowsocks": null,
+        "Trojan": null,
+        "Tuic": null,
+        "AnyTls": null,
+        "Hysteria": null,
+        "Hysteria2": null,
+        "Common": {
+          "host": "",
+          "server_port": 8443,
+          "server_name": "",
+          "routes": null,
+          "base_config": null
+        }
+      },
+      "Users": [
+        {
+          "id": 1,
+          "uuid": "00000000-0000-4000-8000-000000000001",
+          "speed_limit": 50,
+          "device_limit": 2
+        },
+        {
+          "id": 2,
+          "uuid": "00000000-0000-4000-8000-000000000002",
+          "speed_limit": 0,
+          "device_limit": 0
+        },
+        {
+          "id": 3,
+          "uuid": "00000000-0000-4000-8000-000000000003",
+          "speed_limit": 0,
+          "device_limit": 1
+        }
+      ]
+    },
+    {
+      "Node": "3 vmess",
+      "Config": {
+        "Id": 3,
+        "Type": "vmess",
+        "Security": 1,
+        "PushInterval": 60000000000,
+        "PullInterval": 60000000000,
+        "RawDNS": {
+          "DNSMap": {},
+          "DNSJson": ""
+        },
+        "Rules": {
+          "Regexp": null,
+          "Protocol": null,
+          "InboundIP": null,
+          "InboundPort": null,
+          "RouteRules": null,
+          "DefaultOut": "",
+          "RawDefaultOut": ""
+        },
+        "DeviceOnlineMinTraffic": 0,
+        "NodeReportMinTraffic": 0,
+        "CertInfo": null,
+        "VAllss": {
+          "host": "",
+          "server_port": 2053,
+          "routes": null,
+          "base_config": null,
+          "tls": 1,
+          "tls_settings": {
+            "server_name": "",
+            "dest": "",
+            "server_port": "",
+            "short_id": "",
+            "private_key": "",
+            "mldsa65Seed": "",
+            "xver": "0",
+            "cert_mode": "",
+            "cert_file": "",
+            "key_file": "",
+            "tls_cert": "",
+            "tls_key": "",
+            "provider": "",
+            "email": "",
+            "dns_env": "",
+            "reject_unknown_sni": null,
+            "pinned_peer_cert_sha256": ""
+          },
+          "tlsSettings": null,
+          "network": "grpc",
+          "network_settings": {
+            "serviceName": "vm"
+          },
+          "networkSettings": null,
+          "encryption": "",
+          "encryption_settings": {
+            "mode": "",
+            "ticket": "",
+            "server_padding": "",
+            "private_key": ""
+          },
+          "server_name": "",
+          "flow": ""
+        },
+        "Shadowsocks": null,
+        "Trojan": null,
+        "Tuic": null,
+        "AnyTls": null,
+        "Hysteria": null,
+        "Hysteria2": null,
+        "Common": {
+          "host": "",
+          "server_port": 2053,
+          "server_name": "",
+          "routes": null,
+          "base_config": null
+        }
+      },
+      "Users": [
+        {
+          "id": 1,
+          "uuid": "00000000-0000-4000-8000-000000000001",
+          "speed_limit": 50,
+          "device_limit": 2
+        },
+        {
+          "id": 2,
+          "uuid": "00000000-0000-4000-8000-000000000002",
+          "speed_limit": 0,
+          "device_limit": 0
+        },
+        {
+          "id": 3,
+          "uuid": "00000000-0000-4000-8000-000000000003",
+          "speed_limit": 0,
+          "device_limit": 1
+        }
+      ]
+    },
+    {
+      "Node": "4 trojan",
+      "Config": {
+        "Id": 4,
+        "Type": "trojan",
+        "Security": 1,
+        "PushInterval": 60000000000,
+        "PullInterval": 60000000000,
+        "RawDNS": {
+          "DNSMap": {},
+          "DNSJson": ""
+        },
+        "Rules": {
+          "Regexp": null,
+          "Protocol": null,
+          "InboundIP": null,
+          "InboundPort": null,
+          "RouteRules": null,
+          "DefaultOut": "",
+          "RawDefaultOut": ""
+        },
+        "DeviceOnlineMinTraffic": 0,
+        "NodeReportMinTraffic": 0,
+        "CertInfo": null,
+        "VAllss": null,
+        "Shadowsocks": null,
+        "Trojan": {
+          "host": "node.example.com",
+          "server_port": 2083,
+          "server_name": "tj.example.com",
+          "routes": null,
+          "base_config": null,
+          "network": "ws",
+          "networkSettings": {
+            "path": "\/tj"
+          }
+        },
+        "Tuic": null,
+        "AnyTls": null,
+        "Hysteria": null,
+        "Hysteria2": null,
+        "Common": {
+          "host": "node.example.com",
+          "server_port": 2083,
+          "server_name": "tj.example.com",
+          "routes": null,
+          "base_config": null
+        }
+      },
+      "Users": [
+        {
+          "id": 1,
+          "uuid": "00000000-0000-4000-8000-000000000001",
+          "speed_limit": 50,
+          "device_limit": 2
+        },
+        {
+          "id": 2,
+          "uuid": "00000000-0000-4000-8000-000000000002",
+          "speed_limit": 0,
+          "device_limit": 0
+        },
+        {
+          "id": 3,
+          "uuid": "00000000-0000-4000-8000-000000000003",
+          "speed_limit": 0,
+          "device_limit": 1
+        }
+      ]
+    },
+    {
+      "Node": "5 shadowsocks",
+      "Config": {
+        "Id": 5,
+        "Type": "shadowsocks",
+        "Security": 0,
+        "PushInterval": 60000000000,
+        "PullInterval": 60000000000,
+        "RawDNS": {
+          "DNSMap": {},
+          "DNSJson": ""
+        },
+        "Rules": {
+          "Regexp": null,
+          "Protocol": null,
+          "InboundIP": null,
+          "InboundPort": null,
+          "RouteRules": null,
+          "DefaultOut": "",
+          "RawDefaultOut": ""
+        },
+        "DeviceOnlineMinTraffic": 0,
+        "NodeReportMinTraffic": 0,
+        "CertInfo": null,
+        "VAllss": null,
+        "Shadowsocks": {
+          "host": "",
+          "server_port": 8388,
+          "server_name": "",
+          "routes": null,
+          "base_config": null,
+          "cipher": "2022-blake3-aes-128-gcm",
+          "server_key": "zlVYc1FasyCYvEvrBAPhcQ=="
+        },
+        "Trojan": null,
+        "Tuic": null,
+        "AnyTls": null,
+        "Hysteria": null,
+        "Hysteria2": null,
+        "Common": {
+          "host": "",
+          "server_port": 8388,
+          "server_name": "",
+          "routes": null,
+          "base_config": null
+        }
+      },
+      "Users": [
+        {
+          "id": 1,
+          "uuid": "00000000-0000-4000-8000-000000000001",
+          "speed_limit": 50,
+          "device_limit": 2
+        },
+        {
+          "id": 2,
+          "uuid": "00000000-0000-4000-8000-000000000002",
+          "speed_limit": 0,
+          "device_limit": 0
+        },
+        {
+          "id": 3,
+          "uuid": "00000000-0000-4000-8000-000000000003",
+          "speed_limit": 0,
+          "device_limit": 1
+        }
+      ]
+    },
+    {
+      "Node": "6 hysteria2",
+      "Config": {
+        "Id": 6,
+        "Type": "hysteria2",
+        "Security": 1,
+        "PushInterval": 60000000000,
+        "PullInterval": 60000000000,
+        "RawDNS": {
+          "DNSMap": {},
+          "DNSJson": ""
+        },
+        "Rules": {
+          "Regexp": null,
+          "Protocol": null,
+          "InboundIP": null,
+          "InboundPort": null,
+          "RouteRules": null,
+          "DefaultOut": "",
+          "RawDefaultOut": ""
+        },
+        "DeviceOnlineMinTraffic": 0,
+        "NodeReportMinTraffic": 0,
+        "CertInfo": null,
+        "VAllss": null,
+        "Shadowsocks": null,
+        "Trojan": null,
+        "Tuic": null,
+        "AnyTls": null,
+        "Hysteria": null,
+        "Hysteria2": {
+          "host": "node.example.com",
+          "server_port": 8444,
+          "server_name": "hy.example.com",
+          "routes": null,
+          "base_config": null,
+          "ignore_client_bandwidth": false,
+          "up_mbps": 200,
+          "down_mbps": 1000,
+          "obfs": "salamander",
+          "obfs-password": "obfs-secret"
+        },
+        "Common": {
+          "host": "node.example.com",
+          "server_port": 8444,
+          "server_name": "hy.example.com",
+          "routes": null,
+          "base_config": null
+        }
+      },
+      "Users": [
+        {
+          "id": 1,
+          "uuid": "00000000-0000-4000-8000-000000000001",
+          "speed_limit": 50,
+          "device_limit": 2
+        },
+        {
+          "id": 2,
+          "uuid": "00000000-0000-4000-8000-000000000002",
+          "speed_limit": 0,
+          "device_limit": 0
+        },
+        {
+          "id": 3,
+          "uuid": "00000000-0000-4000-8000-000000000003",
+          "speed_limit": 0,
+          "device_limit": 1
+        }
+      ]
+    },
+    {
+      "Node": "7 tuic",
+      "Config": {
+        "Id": 7,
+        "Type": "tuic",
+        "Security": 1,
+        "PushInterval": 60000000000,
+        "PullInterval": 60000000000,
+        "RawDNS": {
+          "DNSMap": {},
+          "DNSJson": ""
+        },
+        "Rules": {
+          "Regexp": null,
+          "Protocol": null,
+          "InboundIP": null,
+          "InboundPort": null,
+          "RouteRules": null,
+          "DefaultOut": "",
+          "RawDefaultOut": ""
+        },
+        "DeviceOnlineMinTraffic": 0,
+        "NodeReportMinTraffic": 0,
+        "CertInfo": null,
+        "VAllss": null,
+        "Shadowsocks": null,
+        "Trojan": null,
+        "Tuic": {
+          "host": "",
+          "server_port": 8445,
+          "server_name": "tuic.example.com",
+          "routes": null,
+          "base_config": null,
+          "congestion_control": "bbr",
+          "zero_rtt_handshake": false
+        },
+        "AnyTls": null,
+        "Hysteria": null,
+        "Hysteria2": null,
+        "Common": {
+          "host": "",
+          "server_port": 8445,
+          "server_name": "tuic.example.com",
+          "routes": null,
+          "base_config": null
+        }
+      },
+      "Users": [
+        {
+          "id": 1,
+          "uuid": "00000000-0000-4000-8000-000000000001",
+          "speed_limit": 50,
+          "device_limit": 2
+        },
+        {
+          "id": 2,
+          "uuid": "00000000-0000-4000-8000-000000000002",
+          "speed_limit": 0,
+          "device_limit": 0
+        },
+        {
+          "id": 3,
+          "uuid": "00000000-0000-4000-8000-000000000003",
+          "speed_limit": 0,
+          "device_limit": 1
+        }
+      ]
+    },
+    {
+      "Node": "8 anytls",
+      "Config": {
+        "Id": 8,
+        "Type": "anytls",
+        "Security": 1,
+        "PushInterval": 60000000000,
+        "PullInterval": 60000000000,
+        "RawDNS": {
+          "DNSMap": {},
+          "DNSJson": ""
+        },
+        "Rules": {
+          "Regexp": null,
+          "Protocol": null,
+          "InboundIP": null,
+          "InboundPort": null,
+          "RouteRules": null,
+          "DefaultOut": "",
+          "RawDefaultOut": ""
+        },
+        "DeviceOnlineMinTraffic": 0,
+        "NodeReportMinTraffic": 0,
+        "CertInfo": null,
+        "VAllss": null,
+        "Shadowsocks": null,
+        "Trojan": null,
+        "Tuic": null,
+        "AnyTls": {
+          "host": "",
+          "server_port": 8446,
+          "server_name": "any.example.com",
+          "routes": null,
+          "base_config": null,
+          "padding_scheme": [
+            "stop=8",
+            "0=30-30",
+            "1=100-400",
+            "2=400-500,c,500-1000,c,500-1000,c,500-1000,c,500-1000",
+            "3=9-9,500-1000",
+            "4=500-1000",
+            "5=500-1000",
+            "6=500-1000",
+            "7=500-1000"
+          ],
+          "network": "",
+          "network_settings": null,
+          "networkSettings": null
+        },
+        "Hysteria": null,
+        "Hysteria2": null,
+        "Common": {
+          "host": "",
+          "server_port": 8446,
+          "server_name": "any.example.com",
+          "routes": null,
+          "base_config": null
+        }
+      },
+      "Users": [
+        {
+          "id": 1,
+          "uuid": "00000000-0000-4000-8000-000000000001",
+          "speed_limit": 50,
+          "device_limit": 2
+        },
+        {
+          "id": 2,
+          "uuid": "00000000-0000-4000-8000-000000000002",
+          "speed_limit": 0,
+          "device_limit": 0
+        },
+        {
+          "id": 3,
+          "uuid": "00000000-0000-4000-8000-000000000003",
+          "speed_limit": 0,
+          "device_limit": 1
+        }
+      ]
+    }
+  ],
+  "Devices": [
+    {
+      "1": 2,
+      "2": 1
+    },
+    {
+      "1": 3,
+      "3": 1
+    },
+    {
+      "1": 3,
+      "3": 1
+    },
+    {
+      "1": 1,
+      "2": 1
+    },
+    {
+      "1": 1,
+      "3": 1
+    }
+  ]
+}

@@ -11,6 +11,7 @@ use App\Models\User;
 use App\Services\BalanceLedger;
 use App\Services\Mail\MailLane;
 use App\Services\Refund\OrderOpenRecorder;
+use App\Services\Refund\RefundQrRetention;
 use App\Services\UserDeletionService;
 use App\Utils\Helper;
 use Illuminate\Support\Facades\DB;
@@ -275,6 +276,13 @@ final class AccountDeletionService
         /** @var AccountDeletion $deletion */
         $deletion = $outcome['done'];
         Log::warning('[account-deletion] 冷静期满，已注销账号', ['user_id' => $deletion->user_id, 'deletion_id' => $deletion->id]);
+        // 退款时上传的收款码（个人收款信息）跟保存的提现地址一样不再需要。桶里的对象删除不可回滚，
+        // 放在事务提交之后；这次没删掉的，每天的 refund:prune-qr 按「账号已注销」再删
+        try {
+            RefundQrRetention::purgeForUser((int) $deletion->user_id, $now);
+        } catch (\Throwable $e) {
+            Log::warning('[account-deletion] 删退款收款码出错，留给 refund:prune-qr', ['user_id' => $deletion->user_id, 'error' => mb_substr($e->getMessage(), 0, 200)]);
+        }
         if ($outcome['email']) {
             $this->mail($outcome['email'], null, '账号已注销', $this->completedText($deletion));
         }

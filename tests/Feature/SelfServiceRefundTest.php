@@ -544,12 +544,13 @@ class SelfServiceRefundTest extends TestCase
 
     /**
      * 收款码无效（用户传的是账单截图）：拒绝后套餐恢复，用户能就同一张订单重新申请、重新上传，
-     * 时间窗从拒绝生效那一刻起再给一遍；别的理由拒绝的照旧不能再申请。
+     * 但仍要在付款后的时间窗内（不因被拒绝而延长）；别的理由拒绝的照旧不能再申请。
      */
-    public function test_qr_invalid_rejection_lets_the_user_apply_again_with_a_fresh_window(): void
+    public function test_qr_invalid_rejection_lets_the_user_apply_again_within_the_original_window(): void
     {
         $user = $this->user();
-        $order = $this->paidOrder($user, ['paid_at' => time() - 47 * 3600]);
+        $order = $this->paidOrder($user, ['paid_at' => time() - 40 * 3600]);
+        $deadline = (int) $order->paid_at + 48 * 3600;
         $service = new RefundService();
         $operator = RefundOperator::fromAdmin($this->staff());
 
@@ -559,17 +560,17 @@ class SelfServiceRefundTest extends TestCase
         $this->assertSame(RefundRequest::STATUS_REJECTED, $first->status);
         $this->assertSame('您上传的是支付宝账单截图，不是收款码', $first->reject_reason);
         $this->assertTrue($first->allowsResubmit());
-        // 邮件：标题改成「请重新上传收款码」，写明重新申请的截止时间，按钮回到这张订单
+        // 邮件：标题改成「请重新上传收款码」，写明截止时间（付款后 48 小时），按钮回到这张订单
         $mail = $this->sent()->last()->getOriginalMessage();
         $this->assertStringStartsWith('请重新上传收款码 ' . $first->refund_no, $mail->getSubject());
-        $this->assertStringContainsString(date('Y-m-d H:i', (int) $first->resolved_at + 48 * 3600) . ' 之前完成', $mail->getHtmlBody());
+        $this->assertStringContainsString(date('Y-m-d H:i', $deadline) . ' 之前回到这张订单页面重新申请退款', $mail->getHtmlBody());
         $this->assertStringContainsString('/orders/' . $order->trade_no, $mail->getHtmlBody());
 
-        // 付款已经 47 小时，原来的窗口只剩 1 小时：截止时间按拒绝后再给 48 小时算
+        // 还在付款后的时间窗内：可以重新申请，截止时间不变
         $check = RefundEligibility::check($user->fresh(), $order->fresh());
         $this->assertTrue($check['eligible'], (string) $check['reason']);
-        $this->assertEqualsWithDelta(time() + 48 * 3600, $check['deadline_at'], 5);
-        $this->assertEqualsWithDelta(time() + 48 * 3600, RefundPresenter::forUser($first)['resubmit_until'], 5);
+        $this->assertSame($deadline, $check['deadline_at']);
+        $this->assertSame($deadline, RefundPresenter::forUser($first)['resubmit_until']);
 
         // 重新申请：新的一张单，时间线注明是重新提交；旧的那张不能再撤回拒绝
         Sanctum::actingAs($user->fresh());
@@ -591,15 +592,17 @@ class SelfServiceRefundTest extends TestCase
         // 这次用别的理由拒绝：不能再申请
         $this->assertSame('rejected', RefundEligibility::check($user->fresh(), $order->fresh())['reason']);
 
-        // 拒绝后的时间窗也会过：拒绝生效 49 小时后、付款也早过了 48 小时
+        // 收款码无效拒绝时付款后的时间窗已经过了（比如支付商确认撤回得晚）：不能再申请，邮件照普通的「未通过」写
         $other = $this->user();
         $otherOrder = $this->paidOrder($other);
         $late = $service->request($other->fresh(), $otherOrder, qr: $this->qr());
-        $late = $service->reject($late, $operator, RefundRequest::REJECT_QR_INVALID);
+        Order::where('id', $otherOrder->id)->update(['paid_at' => time() - 49 * 3600]);
+        RefundRequest::where('id', $late->id)->update(['paid_at' => time() - 49 * 3600]);
+        $late = $service->reject($late->fresh(), $operator, RefundRequest::REJECT_QR_INVALID);
         $this->assertSame(RefundRequest::REJECT_CODES[RefundRequest::REJECT_QR_INVALID], $late->reject_reason);
-        Order::where('id', $otherOrder->id)->update(['paid_at' => time() - 100 * 3600]);
-        RefundRequest::where('id', $late->id)->update(['resolved_at' => time() - 49 * 3600]);
+        $this->assertStringStartsWith('退款申请未通过 ' . $late->refund_no, $this->sent()->last()->getOriginalMessage()->getSubject());
         $this->assertSame('window_passed', RefundEligibility::check($other->fresh(), $otherOrder->fresh())['reason']);
+        $this->assertLessThan(time(), RefundPresenter::forUser($late)['resubmit_until']);
     }
 
     /**

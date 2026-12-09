@@ -39,7 +39,7 @@ final class RefundPresenter
             'claimed_at' => $refund->claimed_at ? (int) $refund->claimed_at : null,
             'resolved_at' => $refund->resolved_at ? (int) $refund->resolved_at : null,
             'reject_reason' => $refund->status === RefundRequest::STATUS_REJECTED ? $refund->reject_reason : null,
-            // 收款码无效被拒绝的：这个时间之前可以就这张订单重新申请（能不能申请仍以 check 的 eligibility 为准）
+            // 收款码无效被拒绝的：重新申请的截止时间（就是付款后的时间窗，可能已经过了；能不能申请仍以 check 的 eligibility 为准）
             'resubmit_until' => $refund->resubmitUntil(RefundSettings::fromSettings()->windowSeconds()),
             // 冷静期内、且还没被认领时可以自己撤销；cancel_until 是这个机会的截止时间
             'can_cancel' => $refund->canCancel(),
@@ -115,6 +115,8 @@ final class RefundPresenter
             'goes_to_group' => (int) $refund->amount_cash > 0,
             'in_group' => $refund->visibleToGroup(),
             'window_hours' => (int) $refund->window_hours,
+            // 付款后可申请退款的截止时间（按现在的设置）：以「收款码无效」拒绝后用户重新申请也得在这之前
+            'apply_deadline' => (int) $refund->paid_at > 0 ? (int) $refund->paid_at + RefundSettings::fromSettings()->windowSeconds() : null,
             'traffic_used' => (int) $refund->traffic_used,
             'traffic_limit' => (int) $refund->traffic_limit,
             'reason' => $refund->reason,

@@ -332,7 +332,7 @@ return [
         'intro_reopened' => 'Our staff have reopened your request for a full refund of order :trade_no (:amount). Please disregard the earlier notice that it was declined. The plan from this order is paused again, and we will email you the result.',
         'intro_refunded' => 'The refund of :amount for order :trade_no was completed on :date. The refund document is attached to this email as a PDF.',
         'intro_rejected' => 'Sorry, the refund request for order :trade_no was declined: :reason. Your plan has been restored and works as before.',
-        'intro_resubmit' => 'The refund request for order :trade_no could not be processed yet: :reason. Your plan has been restored and works as before. Please apply again before :deadline; after that the self-service refund is no longer available.',
+        'intro_resubmit' => 'The refund request for order :trade_no could not be processed yet: :reason. Your plan has been restored and works as before. Please go back to this order before :deadline, apply again and upload your Alipay or WeChat Pay receiving QR code. After that time (the refund window after payment) the self-service refund is no longer available.',
         'cta_requested' => 'Track this refund',
         'cta_refunded' => 'View order',
         'cta_rejected' => 'View my subscription',

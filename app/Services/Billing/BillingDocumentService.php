@@ -267,9 +267,10 @@ class BillingDocumentService
         };
         // 管理员撤回拒绝后重新受理的：邮件的标题和开头换一套说法（上一封是「未通过」），其余与「已收到申请」相同
         $textStage = $stage === 'requested' && !empty(((array) ($refund->meta ?? []))['reopened_at']) ? 'reopened' : $stage;
-        // 收款码无效被拒绝的：邮件改成「请重新上传收款码」，写明重新申请的截止时间，按钮直接回到这张订单
+        // 收款码无效被拒绝、付款后的时间窗还没过的：邮件改成「请重新上传收款码」，写明截止时间，按钮直接回到这张订单。
+        // 时间窗已经过了（比如支付商确认撤回得晚）就照普通的「未通过」写，不让用户白跑一趟
         $resubmitUntil = $refund->resubmitUntil(\App\Services\Refund\RefundSettings::fromSettings()->windowSeconds());
-        if ($resubmitUntil !== null) {
+        if ($resubmitUntil !== null && $resubmitUntil > time()) {
             $textStage = 'resubmit';
         }
         $total = max(0, (int) $refund->amount_total);

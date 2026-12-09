@@ -19,7 +19,7 @@ use App\Services\Payg\PaygConfig;
  *   in_progress         这张订单已有退款在处理
  *   already_refunded    这张订单已经退过款
  *   rejected            这张订单的退款申请被拒绝过，不能再申请（「收款码无效」拒绝的除外：可以重新申请，
- *                       时间窗从拒绝生效起再算一遍，见 RefundRequest::resubmitUntil）
+ *                       但仍在原来的时间窗内，见 RefundRequest::REJECT_QR_INVALID）
  *   not_completed       订单不是已完成（未付 / 已取消 / 已被套餐变更折抵）
  *   type_unsupported    订单类型不支持自助退款（流量重置、流量加购；套餐变更没打开，或是换进 / 换出按量钱包的…）
  *   manual_order        后台人工补单 / 没有付款记录
@@ -62,21 +62,11 @@ final class RefundEligibility
         $amounts = self::amounts($order, $settings);
         $paidAt = (int) ($order->paid_at ?? 0);
 
-        // 这张订单最近一张退款单：处理中 / 已退款 / 被拒绝过的都不能再申请；用户自己撤销的可以重新申请。
-        // 以「收款码无效」被拒绝的也可以：用户重新上传收款码再申请，截止时间取付款后的时间窗和
-        // 拒绝生效后再给的一个时间窗里晚的那个（等处理、等支付商确认撤回的时间不该算在用户头上）
-        $existing = RefundRequest::where('order_id', $order->id)
-            ->whereIn('status', [...RefundRequest::OPEN, RefundRequest::STATUS_REFUNDED, RefundRequest::STATUS_REJECTED])
-            ->orderByDesc('id')
-            ->first(['id', 'status', 'reject_code', 'resolved_at']);
-        $resubmitUntil = $existing?->resubmitUntil($settings->windowSeconds());
-        $deadline = $paidAt > 0 ? max($paidAt + $settings->windowSeconds(), (int) $resubmitUntil) : null;
-
         $result = [
             'eligible' => false,
             'reason' => null,
             'window_hours' => $settings->windowHours,
-            'deadline_at' => $deadline,
+            'deadline_at' => $paidAt > 0 ? $paidAt + $settings->windowSeconds() : null,
             'traffic_used' => null,
             'traffic_limit' => $settings->trafficLimitFor(RefundTraffic::purchasedBytes($order)),
         ] + $amounts;
@@ -86,7 +76,13 @@ final class RefundEligibility
             return $deny('disabled');
         }
 
-        if ($existing !== null && $resubmitUntil === null) {
+        // 这张订单最近一张退款单：处理中 / 已退款 / 被拒绝过的都不能再申请；用户自己撤销的可以重新申请。
+        // 以「收款码无效」被拒绝的也可以：用户重新上传收款码再申请，时间窗、流量上限照旧（不因被拒绝而延长）
+        $existing = RefundRequest::where('order_id', $order->id)
+            ->whereIn('status', [...RefundRequest::OPEN, RefundRequest::STATUS_REFUNDED, RefundRequest::STATUS_REJECTED])
+            ->orderByDesc('id')
+            ->first(['id', 'status', 'reject_code']);
+        if ($existing !== null && !$existing->allowsResubmit()) {
             return $deny(match ($existing->status) {
                 RefundRequest::STATUS_REFUNDED => 'already_refunded',
                 RefundRequest::STATUS_REJECTED => 'rejected',
@@ -109,7 +105,7 @@ final class RefundEligibility
         if (!self::paymentSupported($order)) {
             return $deny('payment_unsupported');
         }
-        if (time() > (int) $deadline) {
+        if (time() > $paidAt + $settings->windowSeconds()) {
             return $deny('window_passed');
         }
         if ($user->banned) {

@@ -104,14 +104,14 @@ class RefundRequest extends Model
         'abuse' => '账户存在异常使用，不符合退款条件',
         'duplicate' => '重复申请',
         'not_eligible' => '订单不符合退款条件',
-        self::REJECT_QR_INVALID => '您上传的不是收款码（比如付款记录或账单截图），支付渠道没法按它给您转账。请回到这张订单页面重新申请退款，并上传支付宝或微信的收款二维码',
+        self::REJECT_QR_INVALID => '您上传的不是收款码（比如付款记录或账单截图），支付渠道没法按它给您转账',
         'custom' => '',
     ];
 
     /**
      * 收款码无效：用户传的不是收款码（多是付款记录、账单截图），支付商没法转账。
      * 用它拒绝的单不算「拒绝过」：用户可以在订单页重新申请、重新上传，
-     * 时间窗从拒绝生效那一刻起再算一遍（见 resubmitUntil），免得等处理的这段时间把 48 小时耗完。
+     * 但仍要在原来的时间窗内（付款后 48 小时，见 resubmitUntil），不另外放宽。
      */
     public const REJECT_QR_INVALID = 'qr_invalid';
 
@@ -198,15 +198,15 @@ class RefundRequest extends Model
     }
 
     /**
-     * 允许重新申请时，重新申请的截止时间：拒绝生效那一刻（resolved_at）起再给一个完整的时间窗。
-     * 不允许重新申请、或没有拒绝时间的返回 null。
+     * 允许重新申请时，重新申请的截止时间：和第一次申请同一个时间窗（付款时间 + 时间窗），不因被拒绝而延长。
+     * 不允许重新申请的返回 null；返回的时间可能已经过了（那就不能再申请了）。
      */
     public function resubmitUntil(int $windowSeconds): ?int
     {
-        if (!$this->allowsResubmit() || !$this->resolved_at) {
+        if (!$this->allowsResubmit() || (int) $this->paid_at <= 0) {
             return null;
         }
-        return (int) $this->resolved_at + $windowSeconds;
+        return (int) $this->paid_at + $windowSeconds;
     }
 
     /** 用户现在还能不能自己撤销 */

@@ -332,7 +332,7 @@ return [
         'intro_reopened' => '訂單 :trade_no 的全額退款申請已由工作人員重新受理，退款金額 :amount，此前的「未通過」通知作廢。對應的套餐已經再次停用，處理結果會再發郵件通知您。',
         'intro_refunded' => '訂單 :trade_no 的退款 :amount 已於 :date 處理完成。退款憑證 PDF 已附在這封郵件中。',
         'intro_rejected' => '很抱歉，訂單 :trade_no 的退款申請未能通過：:reason。您的套餐已經恢復，可以繼續正常使用。',
-        'intro_resubmit' => '訂單 :trade_no 的退款申請暫未通過：:reason。您的套餐已經恢復，可以繼續正常使用。重新申請請在 :deadline 之前完成，過了這個時間就不能再自助退款了。',
+        'intro_resubmit' => '訂單 :trade_no 的退款申請暫未通過：:reason。您的套餐已經恢復，可以繼續正常使用。請在 :deadline 之前回到這張訂單頁面重新申請退款，上傳支付寶或微信的收款二維碼；過了這個時間（付款後的退款時限）就不能再自助退款了。',
         'cta_requested' => '查看退款進度',
         'cta_refunded' => '查看訂單',
         'cta_rejected' => '查看我的訂閱',

@@ -15,10 +15,15 @@ use Tests\TestCase;
 /**
  * 节点 metrics 落缓存：Rust 节点（gemini）的运行计数不再被字段白名单丢掉，上下行速率由累计字节算出。
  *
- * gemini 的上报形状见 sufe-node-rust crates/node-runtime/src/lib.rs `report_status`：
+ * gemini 的上报形状见 sufe-node-rust crates/node-runtime/src/lib.rs `status_metrics`：
  * metrics = { rust_runtime: RuntimeMetrics, active_connections, active_users, tracked_users,
- *             active_source_ips, user_source_ip_pairs, reused_source_ip_pairs, kernel_status }，
+ *             active_source_ips, user_source_ip_pairs, reused_source_ip_pairs, account_sessions_max,
+ *             pressure, pressure_source, kernel_status }，
  * 没有 inbound_speed / outbound_speed / uptime。
+ *
+ * tests/Fixtures/gemini-status-metrics.json 是节点仓库 contracts/node-status-metrics.json 的副本，
+ * 由生成上报的代码导出（节点那边 UPDATE_CONTRACT=1 cargo test -p node-runtime contract）。
+ * 节点加了字段就更新这份副本：面板存不下的字段会让下面的契约测试失败。
  */
 class NodeRuntimeMetricsTest extends TestCase
 {
@@ -79,6 +84,26 @@ class NodeRuntimeMetricsTest extends TestCase
     private function cached(Server $node): array
     {
         return Cache::get(CacheKey::get('SERVER_VLESS_METRICS', $node->id));
+    }
+
+    #[Test]
+    public function every_field_of_the_gemini_contract_sample_is_kept(): void
+    {
+        $sample = json_decode(
+            file_get_contents(base_path('tests/Fixtures/gemini-status-metrics.json')),
+            true,
+            flags: JSON_THROW_ON_ERROR,
+        );
+        $node = $this->node();
+        NodeWsProtocol::handle($node->id, 'report.status', [
+            'seq' => 1, 'status' => self::STATUS, 'metrics' => $sample,
+        ]);
+
+        $metrics = $this->cached($node);
+        foreach ($sample as $key => $value) {
+            $this->assertArrayHasKey($key, $metrics, "面板丢掉了 gemini 上报的 {$key}");
+            $this->assertSame($value, $metrics[$key], $key);
+        }
     }
 
     #[Test]

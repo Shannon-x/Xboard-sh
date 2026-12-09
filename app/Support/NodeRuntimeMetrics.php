@@ -20,8 +20,12 @@ final class NodeRuntimeMetrics
     /** 两次样本至少隔这么久才算速率；更近的（同一时刻 WS 和 HTTP 各报一次）沿用上一次的结果 */
     public const MIN_SAMPLE_SECONDS = 10;
 
-    /** gemini 在 rust_runtime 之外报的整数字段 */
-    private const EXTRA_COUNTERS = ['tracked_users', 'active_source_ips', 'user_source_ip_pairs', 'reused_source_ip_pairs'];
+    /**
+     * gemini 在 rust_runtime 之外报的整数字段。account_sessions_max 是会话最多的那个用户此刻的会话数，
+     * 用来给节点的单用户会话上限（GEMINI_ACCOUNT_MAX_SESSIONS）定值。
+     * 字段全集见 tests/Fixtures/gemini-status-metrics.json（从 sufe-node-rust contracts/ 拷来）。
+     */
+    private const EXTRA_COUNTERS = ['tracked_users', 'active_source_ips', 'user_source_ip_pairs', 'reused_source_ip_pairs', 'account_sessions_max'];
     /** pressure 是哪一项顶上去的；gemini 只发这几个值 */
     public const PRESSURE_SOURCES = ['cpu', 'sessions', 'egress', 'memory'];
     /** 正常在 0..1；超过 1 表示已经超载，但不信任离谱的值 */

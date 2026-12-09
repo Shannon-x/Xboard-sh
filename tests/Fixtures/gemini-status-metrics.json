@@ -1,0 +1,56 @@
+{
+  "account_sessions_max": 48,
+  "active_connections": 57,
+  "active_source_ips": 3,
+  "active_users": 2,
+  "kernel_status": true,
+  "pressure": 0.415,
+  "pressure_source": "cpu",
+  "reused_source_ip_pairs": 0,
+  "rust_runtime": {
+    "activity_rejected": 1,
+    "activity_samples": 120,
+    "applied": 4,
+    "cache_recoveries": 1,
+    "cache_write_failures": 1,
+    "data_plane_failures": {
+      "dns": 1,
+      "timeout": 3
+    },
+    "data_plane_sample_errors": 1,
+    "failed": 1,
+    "last_traffic_batch_id": 58,
+    "last_traffic_outcome": "acknowledged",
+    "push_resyncs": 2,
+    "recovered": 1,
+    "sync_attempts": 120,
+    "traffic_batches_split": 1,
+    "traffic_bytes_acknowledged": [
+      52000000,
+      1070000000
+    ],
+    "traffic_bytes_collected": [
+      52428800,
+      1073741824
+    ],
+    "traffic_bytes_not_sent": [
+      512,
+      2048
+    ],
+    "traffic_bytes_uncertain": [
+      1024,
+      4096
+    ],
+    "traffic_collected": 60,
+    "traffic_not_sent": 1,
+    "traffic_reports": 58,
+    "traffic_uncertain": 1,
+    "unchanged": 115,
+    "ws_drift": 1,
+    "ws_fallbacks": 1,
+    "ws_pushes_applied": 9,
+    "ws_reconciles": 3
+  },
+  "tracked_users": 40,
+  "user_source_ip_pairs": 3
+}

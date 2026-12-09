@@ -78,6 +78,7 @@ final class AccessLogQueryService
         $csv = fopen('php://temp/maxmemory:' . (8 * 1024 * 1024), 'w+b');
         fwrite($csv, "\xEF\xBB\xBF");
         fputcsv($csv, self::CSV_HEADER, ',', '"', '');
+        // 目标 => [连接数, 上行, 下行]
         $hosts = [];
         $rows = 0;
         $bytes = 0;
@@ -123,12 +124,8 @@ final class AccessLogQueryService
                         break 3;
                     }
                     $rows++;
-                    $h = &$hosts[$host];
-                    $h ??= [0, 0, 0];
-                    $h[0]++;
-                    $h[1] += (int) $up;
-                    $h[2] += (int) $down;
-                    unset($h);
+                    $h = $hosts[$host] ?? [0, 0, 0];
+                    $hosts[$host] = [$h[0] + 1, $h[1] + (int) $up, $h[2] + (int) $down];
                     fputcsv($csv, [
                         Carbon::createFromTimestamp((int) $started, config('app.timezone'))->format('Y-m-d H:i:s'),
                         $seconds,

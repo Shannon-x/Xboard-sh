@@ -21,7 +21,7 @@ final class AbuseReport
     }
 
     /**
-     * @return array<int,array{metric:string,rule:string,label:string,threshold:int,threshold_text:string,users:array<string,int>}>
+     * @return array<int,array{metric:string,rule:string,label:string,threshold:int,threshold_text:string,users:array<int|string,int>}>
      */
     public function distribution(int $days = self::MAX_DAYS, ?int $now = null): array
     {

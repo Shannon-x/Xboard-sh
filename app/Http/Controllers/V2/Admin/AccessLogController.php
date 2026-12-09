@@ -27,9 +27,11 @@ class AccessLogController extends Controller
     {
         $config = AccessLogConfig::fromSettings();
         $since = now()->getTimestamp() - 86400;
+        // 分组汇总出来的行不是一条批次记录，按普通结果行取，不套 AccessLogFile 模型
         $nodes = AccessLogFile::query()
             ->where('created_at', '>=', $since)
             ->groupBy('node_type', 'node_id')
+            ->toBase()
             ->get([
                 'node_type',
                 'node_id',
@@ -39,7 +41,7 @@ class AccessLogController extends Controller
                 DB::raw('SUM(bytes) as bytes'),
                 DB::raw('MAX(created_at) as last_upload_at'),
             ]);
-        $names = AccessLogQueryService::nodeNames($nodes->map(fn($n) => [$n->node_type, $n->node_id])->all());
+        $names = AccessLogQueryService::nodeNames($nodes->map(fn($n) => [(string) $n->node_type, (int) $n->node_id])->all());
         return $this->success([
             'enable' => $config->enable,
             'storage_configured' => $config->storageConfigured(),

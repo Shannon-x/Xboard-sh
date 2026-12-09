@@ -112,7 +112,7 @@ class AbuseController extends Controller
         foreach (AbuseExemption::query()->whereIn('user_id', $page->pluck('user_id')->unique())->get(['user_id', 'rule']) as $row) {
             $exempt[$row->user_id][(string) $row->rule] = true;
         }
-        $page->setCollection($page->getCollection()->map(function (AbuseAlert $alert) use ($presenter, $exempt) {
+        $page->through(function (AbuseAlert $alert) use ($presenter, $exempt) {
             $detail = (array) $alert->detail;
             $metrics = [];
             foreach ((array) ($detail['metrics'] ?? []) as $metric => $m) {
@@ -151,7 +151,7 @@ class AbuseController extends Controller
                 'note' => $alert->note,
                 'exempt' => isset($exempt[$alert->user_id]['']) || isset($exempt[$alert->user_id][$alert->rule]),
             ];
-        }));
+        });
         return $this->paginate($page);
     }
 
@@ -188,7 +188,7 @@ class AbuseController extends Controller
             ->when($data['user_id'] ?? null, fn($q, $uid) => $q->where('user_id', $uid))
             ->orderByDesc('created_at')->orderBy('user_id')
             ->paginate($data['pageSize'] ?? 20, ['*'], 'current', $data['current'] ?? 1);
-        $page->setCollection($page->getCollection()->map(fn(AbuseExemption $row) => [
+        $page->through(fn(AbuseExemption $row) => [
             'user_id' => $row->user_id,
             'user' => $row->user,
             'rule' => (string) $row->rule,
@@ -196,7 +196,7 @@ class AbuseController extends Controller
             'admin' => $row->admin,
             'note' => $row->note,
             'created_at' => $row->created_at,
-        ]));
+        ]);
         return $this->paginate($page);
     }
 

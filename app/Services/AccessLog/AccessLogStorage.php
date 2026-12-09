@@ -36,12 +36,12 @@ final class AccessLogStorage
     public function __construct(array $cfg, ?ClientInterface $http = null)
     {
         foreach (['bucket', 'access_key', 'secret_key'] as $required) {
-            if (trim((string) ($cfg[$required] ?? '')) === '') {
+            if (trim($cfg[$required]) === '') {
                 throw new RuntimeException("访问记录存储未配置完整：缺少 {$required}");
             }
         }
-        $region = trim((string) ($cfg['region'] ?? '')) ?: 'auto';
-        $endpoint = rtrim(trim((string) ($cfg['endpoint'] ?? '')), '/');
+        $region = trim($cfg['region']) ?: 'auto';
+        $endpoint = rtrim(trim($cfg['endpoint']), '/');
         if ($endpoint === '') {
             $endpoint = "https://s3.{$region}.amazonaws.com";
         }
@@ -49,10 +49,10 @@ final class AccessLogStorage
             throw new RuntimeException('S3 Endpoint 必须以 http:// 或 https:// 开头');
         }
         $this->endpoint = $endpoint;
-        $this->bucket = trim((string) $cfg['bucket']);
-        $this->prefix = trim((string) ($cfg['prefix'] ?? ''), " /\t\n\r") ?: 'access-logs';
-        $this->pathStyle = (bool) ($cfg['path_style'] ?? true);
-        $this->signer = new S3SignatureV4(trim((string) $cfg['access_key']), trim((string) $cfg['secret_key']), $region);
+        $this->bucket = trim($cfg['bucket']);
+        $this->prefix = trim($cfg['prefix'], " /\t\n\r") ?: 'access-logs';
+        $this->pathStyle = $cfg['path_style'];
+        $this->signer = new S3SignatureV4(trim($cfg['access_key']), trim($cfg['secret_key']), $region);
         $this->http = $http ?? new Client([
             'timeout' => self::REQUEST_TIMEOUT,
             'connect_timeout' => 10,

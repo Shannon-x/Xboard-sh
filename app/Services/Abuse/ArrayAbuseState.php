@@ -9,7 +9,7 @@ final class ArrayAbuseState implements AbuseState
     private array $claimed = [];
     /** @var array<string,array<string,true>> */
     private array $distinct = [];
-    /** @var array<string,array<string,int|string>> */
+    /** @var array<string,array<int|string,int|string>> */
     private array $hashes = [];
 
     public function claim(string $key, int $ttl): bool

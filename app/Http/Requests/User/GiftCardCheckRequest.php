@@ -21,8 +21,9 @@ class GiftCardCheckRequest extends FormRequest
      */
     public function rules(): array
     {
+        // 原来没有规则：缺 code 或传数组时 new GiftCardService(string) TypeError → 500。与兑换接口同一规则
         return [
-            //
+            'code' => 'required|string|min:8|max:32',
         ];
     }
 }

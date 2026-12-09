@@ -26,7 +26,7 @@ use Illuminate\Support\Facades\Validator;
  * 群是发给支付商的，所以这里有两条硬规矩：
  *   1. 卡片只给付款信息（RefundPresenter::groupCard）：交易号、金额、用户的收款码。套餐、用量、用户、原因都不下发。
  *   2. 只给群里看得到的单（RefundRequest::forGroup）：冷静期里用户还能撤销的申请，群里查不到也点不了。
- * 群里的人能做的只有认领 / 释放 / 确认已退款；拒绝是商户自己的决定，只在后台做。
+ * 群里的人能做的只有认领 / 释放 / 确认已退款，以及商户撤回时确认没退过；拒绝是商户自己的决定，只在后台发起。
  * 退款规则和统计属于业务信息，只有面板管理员能通过机器人查看和修改。
  *
  * 返回格式与面板其余接口不同，刻意做得让 Rust 那边好解析：
@@ -113,12 +113,15 @@ class BotController extends Controller
         ]);
     }
 
-    /** 群里点按钮：认领 / 释放 / 确认已退款。拒绝不在这里：那是商户的决定，只在后台做 */
+    /**
+     * 群里点按钮：认领 / 释放 / 确认已退款 / 确认撤回（withdraw：商户在后台撤回了已交给群的单，支付商确认没退过，
+     * 这时才算拒绝）。拒绝本身不在这里：那是商户的决定，只在后台发起。
+     */
     public function action(Request $request): JsonResponse
     {
         $data = $this->validated($request, [
             'id' => 'required|integer|min:1',
-            'action' => 'required|string|in:claim,release,complete',
+            'action' => 'required|string|in:claim,release,complete,withdraw',
             'tg_id' => 'required|integer|min:1',
             'tg_name' => 'nullable|string|max:128',
             'gateway_refund_no' => 'nullable|string|max:128',
@@ -140,6 +143,7 @@ class BotController extends Controller
                 'claim' => $service->claim($refund, $operator),
                 'release' => $service->release($refund, $operator),
                 'complete' => $service->complete($refund, $operator, $data['gateway_refund_no'] ?? null),
+                'withdraw' => $service->confirmWithdraw($refund, $operator),
             };
         } catch (RefundException $e) {
             $fresh = RefundRequest::find($refund->id);

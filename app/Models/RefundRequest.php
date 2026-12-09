@@ -67,24 +67,29 @@ class RefundRequest extends Model
 {
     public const STATUS_PENDING = 'pending';         // 已申请：冷静期内只在后台可见，之后发到群里等支付商退款
     public const STATUS_PROCESSING = 'processing';   // 已认领，正在退款
+    public const STATUS_WITHDRAWING = 'withdrawing'; // 商户在后台拒绝了已交给群的单：等支付商在群里确认没退过（期间仍冻结）
     public const STATUS_REFUNDED = 'refunded';       // 已退款（终态）
     public const STATUS_REJECTED = 'rejected';       // 已拒绝（终态，套餐已恢复）
     public const STATUS_CANCELLED = 'cancelled';     // 用户撤销（终态，套餐已恢复）
 
     public const STATUSES = [
-        self::STATUS_PENDING, self::STATUS_PROCESSING, self::STATUS_REFUNDED,
-        self::STATUS_REJECTED, self::STATUS_CANCELLED,
+        self::STATUS_PENDING, self::STATUS_PROCESSING, self::STATUS_WITHDRAWING,
+        self::STATUS_REFUNDED, self::STATUS_REJECTED, self::STATUS_CANCELLED,
     ];
 
     /** 还在走流程的状态：期间账户处于冻结，用户不能下新单 */
-    public const OPEN = [self::STATUS_PENDING, self::STATUS_PROCESSING];
+    public const OPEN = [self::STATUS_PENDING, self::STATUS_PROCESSING, self::STATUS_WITHDRAWING];
 
-    /** 这些状态下网关上出现退款属于官方流程，不能按「用户绕过我们退款」封号 */
-    public const OFFICIAL = [self::STATUS_PENDING, self::STATUS_PROCESSING, self::STATUS_REFUNDED];
+    /**
+     * 这些状态下网关上出现退款属于官方流程，不能按「用户绕过我们退款」封号。
+     * 撤回待确认也算：支付商可能在撤回之前就已经照卡片退了。
+     */
+    public const OFFICIAL = [self::STATUS_PENDING, self::STATUS_PROCESSING, self::STATUS_WITHDRAWING, self::STATUS_REFUNDED];
 
     public const LABELS = [
         self::STATUS_PENDING => '待处理',
         self::STATUS_PROCESSING => '处理中',
+        self::STATUS_WITHDRAWING => '撤回待确认',
         self::STATUS_REFUNDED => '已退款',
         self::STATUS_REJECTED => '已拒绝',
         self::STATUS_CANCELLED => '已撤销',

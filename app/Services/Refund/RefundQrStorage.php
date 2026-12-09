@@ -14,11 +14,8 @@ use RuntimeException;
  * 放在桶里单独的前缀下（config('refund.qr.prefix')，默认 refund-qr/），和附件的前缀分开。
  *
  * 工单附件用的是 S3 时，收款码进桶，库里（v2_refund_qr）只留对象 key；工单附件存本地（或 S3 没填全）时
- * 照旧把 base64 存在库里。读图一律经后端：后台详情拿 data URL，机器人拿原始字节，都不给桶的直链。
- *
- * **进桶前先加密**（AES-256-GCM，钥匙由 .env 的 APP_KEY 派生，附加数据绑定对象 key）：附件桶是公开的，
- * 桶里只放密文，拿到地址也只能下到乱码；密钥和 key 都在数据库里，库泄露了也缺 APP_KEY 解不开。
- * 代价是 APP_KEY 换了以后桶里的老收款码就解不开了（它们最多留到退款结束后 30 天）。
+ * 照旧把 base64 存在库里。读图一律经后端：后台详情拿 data URL，机器人拿原始字节，都不给桶的直链，
+ * 所以不需要桶公开读；附件那边若配了公开访问地址（public_url），refund:qr-storage 会提示桶是公开的。
  *
  * 工单附件的清理（ticket:clean-attachments）按库里的附件记录删，不会扫桶，碰不到收款码。
  * S3 调用复用工单附件的 SigV4 客户端（S3AttachmentStorage），不另外引 SDK。
@@ -31,9 +28,6 @@ class RefundQrStorage
 
     private const TIMEOUT = 8;
     private const CONNECT_TIMEOUT = 4;
-    /** 密文格式：MAGIC(4) + nonce(12) + tag(16) + 密文 */
-    private const MAGIC = 'XQR1';
-    private const CIPHER = 'aes-256-gcm';
 
     /** @var array{endpoint:string,region:string,bucket:string,access_key:string,secret_key:string,path_style:bool,prefix:string,public_url:string} */
     private readonly array $config;
@@ -113,28 +107,23 @@ class RefundQrStorage
     }
 
     /**
-     * 把图加密后写进桶，返回对象 key。key 是随机的（前缀/年/月/uuid.enc），不含退款单号、用户等任何信息。
+     * 把图写进桶，返回对象 key。key 是随机的（前缀/年/月/uuid.jpg），不含退款单号、用户等任何信息。
      *
      * @throws RuntimeException 没配 S3，或重试一次后仍写不进去
      */
-    public function put(string $bytes): string
+    public function put(string $bytes, string $mime = 'image/jpeg'): string
     {
         $s3 = $this->s3();
-        $key = $s3->newKey('enc');
-        $sealed = self::seal($bytes, $key);
-        $this->retry('PUT', fn () => $s3->putContents($key, $sealed, 'application/octet-stream'));
+        $key = $s3->newKey($mime === 'image/jpeg' ? 'jpg' : 'bin');
+        $this->retry('PUT', fn () => $s3->putContents($key, $bytes, $mime));
         return $key;
     }
 
-    /**
-     * 取回并解密。
-     *
-     * @throws RuntimeException 取不到（不存在、网络、凭据），或解不开（被改过、APP_KEY 换过）
-     */
+    /** @throws RuntimeException 取不到（不存在、网络、凭据） */
     public function get(string $key): string
     {
         $s3 = $this->s3();
-        return self::open($this->retry('GET', fn () => $s3->get($key)), $key);
+        return $this->retry('GET', fn () => $s3->get($key));
     }
 
     /** 对象不存在也算成功 */
@@ -152,7 +141,7 @@ class RefundQrStorage
     public function probe(): void
     {
         $payload = 'xboard refund qr storage probe ' . bin2hex(random_bytes(8));
-        $key = $this->put($payload);
+        $key = $this->put($payload, 'text/plain');
         try {
             if ($this->get($key) !== $payload) {
                 throw new RuntimeException('写入后读回的内容不一致');
@@ -160,46 +149,6 @@ class RefundQrStorage
         } finally {
             $this->delete($key);
         }
-    }
-
-    private static function seal(string $plain, string $objectKey): string
-    {
-        $nonce = random_bytes(12);
-        $tag = '';
-        $cipher = openssl_encrypt($plain, self::CIPHER, self::dataKey((string) app('encrypter')->getKey()), OPENSSL_RAW_DATA, $nonce, $tag, self::aad($objectKey), 16);
-        if ($cipher === false || strlen($tag) !== 16) {
-            throw new RuntimeException('收款码加密失败');
-        }
-        return self::MAGIC . $nonce . $tag . $cipher;
-    }
-
-    private static function open(string $sealed, string $objectKey): string
-    {
-        if (strlen($sealed) < 32 || !str_starts_with($sealed, self::MAGIC)) {
-            throw new RuntimeException('桶里的这个对象不是面板加密过的收款码');
-        }
-        $nonce = substr($sealed, 4, 12);
-        $tag = substr($sealed, 16, 16);
-        $cipher = substr($sealed, 32);
-        foreach (app('encrypter')->getAllKeys() as $appKey) {
-            $plain = openssl_decrypt($cipher, self::CIPHER, self::dataKey((string) $appKey), OPENSSL_RAW_DATA, $nonce, $tag, self::aad($objectKey));
-            if ($plain !== false) {
-                return $plain;
-            }
-        }
-        throw new RuntimeException('收款码解不开（对象被改过，或面板的 APP_KEY 换过）');
-    }
-
-    /** 不直接拿 APP_KEY 当钥匙：派生一把只给收款码用的 */
-    private static function dataKey(string $appKey): string
-    {
-        return hash_hmac('sha256', 'xboard refund-qr v1', $appKey, true);
-    }
-
-    /** 密文绑定对象 key：把别的对象挪到这个 key 下解不开 */
-    private static function aad(string $objectKey): string
-    {
-        return 'refund-qr:' . $objectKey;
     }
 
     private function s3(): S3AttachmentStorage

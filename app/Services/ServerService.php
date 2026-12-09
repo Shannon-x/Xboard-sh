@@ -319,6 +319,18 @@ class ServerService
         Cache::put($cacheKey, $metricsData, $cacheTime);
     }
 
+    /**
+     * 下发给节点的 REALITY 设置。extra_names 为空时整个键不出现，
+     * 未升级的节点（gemini 拒绝未知字段）收到的配置与以前一致。
+     */
+    private static function realityTlsSettings($reality)
+    {
+        if (is_array($reality) && empty($reality['extra_names'])) {
+            unset($reality['extra_names']);
+        }
+        return $reality;
+    }
+
     public static function buildNodeConfig(Server $node): array
     {
         $nodeType = $node->type;
@@ -368,7 +380,7 @@ class ServerService
                 'multiplex' => data_get($protocolSettings, 'multiplex'),
                 'tls' => (int) $protocolSettings['tls'],
                 'tls_settings' => match ((int) $protocolSettings['tls']) {
-                        2 => $protocolSettings['reality_settings'],
+                        2 => self::realityTlsSettings($protocolSettings['reality_settings']),
                         default => null,
                     },
             ],
@@ -390,7 +402,7 @@ class ServerService
                     ], fn($v) => !is_null($v))
                     : null,
                 'tls_settings' => match ((int) $protocolSettings['tls']) {
-                        2 => $protocolSettings['reality_settings'],
+                        2 => self::realityTlsSettings($protocolSettings['reality_settings']),
                         default => $protocolSettings['tls_settings'],
                     },
                 'multiplex' => data_get($protocolSettings, 'multiplex'),

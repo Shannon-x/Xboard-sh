@@ -187,9 +187,16 @@ class Server extends Model
                 'private_key' => ['type' => 'string', 'default' => null],
                 'short_id' => ['type' => 'string', 'default' => null],
                 'allow_insecure' => ['type' => 'boolean', 'default' => false],
+                // 临时过渡字段：换 REALITY 目标站期间，节点除 server_name 外还认这些
+                // 旧名字，每个名字转给自己的 dest（host 或 host:port）。只下发给节点，
+                // 不进订阅；为空时节点配置与以前完全一样。见 RealityTransition 命令。
+                'extra_names' => ['type' => 'array', 'default' => null],
             ]
         ]
     ];
+
+    /** 节点端（gemini / V2bX）一个节点最多认的额外名字数 */
+    public const REALITY_MAX_EXTRA_NAMES = 16;
 
     private const UTLS_CONFIGURATION = [
         'utls' => [
@@ -410,8 +417,46 @@ class Server extends Model
             if ($key === 'ech' && is_array($result[$key])) {
                 $result[$key] = $this->normalizeStoredEchConfig($result[$key]);
             }
+            if ($key === 'reality_settings' && is_array($result[$key])) {
+                $result[$key]['extra_names'] = self::normalizeRealityExtraNames(
+                    $result[$key]['extra_names'] ?? null,
+                    (string) ($result[$key]['server_name'] ?? '')
+                );
+            }
         }
         return $result;
+    }
+
+    /**
+     * 只留 {server_name, dest} 两个非空字符串，名字转小写、去重、去掉与主名字相同的，
+     * 最多 REALITY_MAX_EXTRA_NAMES 个；一个都不剩时为 null（节点配置里不出现这个键）。
+     */
+    public static function normalizeRealityExtraNames($value, string $mainName): ?array
+    {
+        if (!is_array($value)) {
+            return null;
+        }
+        $seen = [strtolower(trim($mainName)) => true];
+        $out = [];
+        foreach ($value as $entry) {
+            if (is_object($entry)) {
+                $entry = (array) $entry;
+            }
+            if (!is_array($entry)) {
+                continue;
+            }
+            $name = strtolower(trim((string) ($entry['server_name'] ?? '')));
+            $dest = trim((string) ($entry['dest'] ?? ''));
+            if ($name === '' || $dest === '' || isset($seen[$name])) {
+                continue;
+            }
+            $seen[$name] = true;
+            $out[] = ['server_name' => $name, 'dest' => $dest];
+            if (count($out) >= self::REALITY_MAX_EXTRA_NAMES) {
+                break;
+            }
+        }
+        return $out === [] ? null : $out;
     }
 
     private function normalizeStoredEchConfig(array $ech): array

@@ -125,6 +125,7 @@ class ManageController extends Controller
         $oldServer = $request->input('id') ? Server::find($request->input('id')) : null;
         $this->normalizeEchPayload($params, $oldServer);
         $this->preserveServerHeldCert($params, $oldServer);
+        $this->preserveRealityExtraNames($params, $oldServer, $rawContent);
         $this->normalizeRemoteCert($params, $oldServer);
         $this->resyncCertPinFromOldServer($params, $oldServer);
 
@@ -159,6 +160,27 @@ class ManageController extends Controller
      * 效果：remote→http→remote 的模式往返不丢证书、不换指纹
      * （换指纹 = 已发订阅全部失效）。主动轮换证书需显式清库。
      */
+    /**
+     * 后台表单不认识临时过渡字段 reality_settings.extra_names，保存时不会带上它。
+     * 请求里没有这个键就沿用库里的值，免得在过渡期里改一下节点就把旧名字的用户断掉。
+     * 显式传 null / [] 才是清空。
+     */
+    private function preserveRealityExtraNames(array &$params, ?Server $oldServer, $rawContent): void
+    {
+        if (!$oldServer || !isset($params['protocol_settings']['reality_settings'])) {
+            return;
+        }
+        $old = data_get($oldServer->protocol_settings, 'reality_settings.extra_names');
+        if (empty($old)) {
+            return;
+        }
+        $rawReality = $rawContent->protocol_settings->reality_settings ?? null;
+        if (is_object($rawReality) && property_exists($rawReality, 'extra_names')) {
+            return;
+        }
+        $params['protocol_settings']['reality_settings']['extra_names'] = $old;
+    }
+
     private function preserveServerHeldCert(array &$params, ?Server $oldServer): void
     {
         if (!isset($params['cert_config']) || !is_array($params['cert_config'])) {

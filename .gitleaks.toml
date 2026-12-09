@@ -31,6 +31,12 @@ paths = [
 ]
 
 [[allowlists]]
+description = "Made-up node keys in the V2bX client contract fixtures (tests/v2bx-client)"
+paths = [
+  '''^tests/v2bx-client/(expected\.json|panel\.php)$''',
+]
+
+[[allowlists]]
 description = "Obviously fake or publicly documented values"
 regexTarget = "secret"
 regexes = [

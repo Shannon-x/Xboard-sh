@@ -18,7 +18,8 @@ use App\Services\Payg\PaygConfig;
  *   disabled            功能没开
  *   in_progress         这张订单已有退款在处理
  *   already_refunded    这张订单已经退过款
- *   rejected            这张订单的退款申请被拒绝过，不能再申请
+ *   rejected            这张订单的退款申请被拒绝过，不能再申请（「收款码无效」拒绝的除外：可以重新申请，
+ *                       但仍在原来的时间窗内，见 RefundRequest::REJECT_QR_INVALID）
  *   not_completed       订单不是已完成（未付 / 已取消 / 已被套餐变更折抵）
  *   type_unsupported    订单类型不支持自助退款（流量重置、流量加购；套餐变更没打开，或是换进 / 换出按量钱包的…）
  *   manual_order        后台人工补单 / 没有付款记录
@@ -60,6 +61,7 @@ final class RefundEligibility
         $settings ??= RefundSettings::fromSettings();
         $amounts = self::amounts($order, $settings);
         $paidAt = (int) ($order->paid_at ?? 0);
+
         $result = [
             'eligible' => false,
             'reason' => null,
@@ -74,13 +76,14 @@ final class RefundEligibility
             return $deny('disabled');
         }
 
-        // 这张订单已有的退款单：处理中 / 已退款 / 被拒绝过的都不能再申请；用户自己撤销的可以重新申请
+        // 这张订单最近一张退款单：处理中 / 已退款 / 被拒绝过的都不能再申请；用户自己撤销的可以重新申请。
+        // 以「收款码无效」被拒绝的也可以：用户重新上传收款码再申请，时间窗、流量上限照旧（不因被拒绝而延长）
         $existing = RefundRequest::where('order_id', $order->id)
             ->whereIn('status', [...RefundRequest::OPEN, RefundRequest::STATUS_REFUNDED, RefundRequest::STATUS_REJECTED])
             ->orderByDesc('id')
-            ->value('status');
-        if ($existing !== null) {
-            return $deny(match ($existing) {
+            ->first(['id', 'status', 'reject_code']);
+        if ($existing !== null && !$existing->allowsResubmit()) {
+            return $deny(match ($existing->status) {
                 RefundRequest::STATUS_REFUNDED => 'already_refunded',
                 RefundRequest::STATUS_REJECTED => 'rejected',
                 default => 'in_progress',

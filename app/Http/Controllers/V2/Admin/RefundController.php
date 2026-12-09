@@ -145,7 +145,15 @@ class RefundController extends Controller
     {
         $rejects = [];
         foreach (RefundRequest::REJECT_CODES as $code => $text) {
-            $rejects[] = ['code' => $code, 'text' => $text];
+            $rejects[] = [
+                'code' => $code,
+                'text' => $text,
+                'label' => RefundRequest::REJECT_LABELS[$code] ?? $text,
+                // 拒绝时能不能改写这段话（custom 必须写；收款码无效可以把预设改成「您上传的是支付宝账单截图…」）
+                'editable' => $code === 'custom' || in_array($code, RefundRequest::EDITABLE_REJECT_CODES, true),
+                // 用这个理由拒绝后，用户能在订单页就同一张订单重新申请
+                'resubmit' => in_array($code, RefundRequest::RESUBMIT_CODES, true),
+            ];
         }
         return [
             'settings' => RefundSettings::fromSettings()->toArray(),

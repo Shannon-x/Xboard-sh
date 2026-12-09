@@ -73,6 +73,11 @@ final class RefundSettings
         public readonly bool $botTokenSet,
         /** 套餐变更（实付差价的那一单）能不能自助退款，默认关 */
         public readonly bool $upgrade = false,
+        /**
+         * 申请时收款码图里必须认得出二维码（RefundQrScanner），默认开。
+         * 后台没有按钮，只是识别出问题时的应急开关：v2_settings 写 refund_qr_scan = 0 就退回只检查是不是图片
+         */
+        public readonly bool $qrScan = true,
     ) {
     }
 
@@ -104,6 +109,7 @@ final class RefundSettings
             pollSeconds: max(2, min(300, (int) admin_setting('refund_bot_poll_seconds', self::DEFAULT_POLL_SECONDS))),
             botTokenSet: self::botToken() !== '',
             upgrade: (bool) (int) admin_setting('refund_upgrade', 0),
+            qrScan: (bool) (int) admin_setting('refund_qr_scan', 1),
         );
     }
 

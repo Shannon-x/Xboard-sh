@@ -55,62 +55,89 @@ final class RefundService
         $reason = in_array($reason, RefundRequest::REASONS, true) ? $reason : null;
         $reasonText = $reasonText !== null ? mb_substr(trim($reasonText), 0, 500) : null;
 
-        $refund = DB::transaction(function () use ($user, $order, $settings, $reason, $reasonText, $qr) {
-            $lockedUser = User::lockForUpdate()->find($user->id);
-            $lockedOrder = Order::lockForUpdate()->find($order->id);
-            if (!$lockedUser || !$lockedOrder || (int) $lockedOrder->user_id !== (int) $lockedUser->id) {
-                throw new RefundException('not_found', '订单不存在');
+        // 收款码进私有桶：在事务外先传（网络请求不占着用户和订单的行锁），事务里只记 key。
+        // 申请没成（不符合条件、不需要收款码、事务出错）就把刚传的对象删掉
+        $qrStorage = RefundQrStorage::make();
+        $qrKey = null;
+        if ($qr !== null && $qrStorage->usesS3()) {
+            try {
+                $qrKey = $qrStorage->put($qr->bytes, $qr->mime);
+            } catch (\Throwable $e) {
+                Log::error('[refund] 收款码写入 S3 失败', ['user_id' => $user->id, 'trade_no' => $order->trade_no, 'error' => mb_substr($e->getMessage(), 0, 300)]);
+                throw new RefundException('qr_upload_failed', '收款码暂时没能保存，请稍后再试');
             }
-            $check = RefundEligibility::check($lockedUser, $lockedOrder, $settings);
-            if (!$check['eligible']) {
-                throw RefundException::notEligible((string) $check['reason']);
-            }
-            if ($check['amount_cash'] > 0 && $qr === null) {
-                throw new RefundException('qr_required', '请上传您的支付宝或微信收款码');
-            }
-            $state = OrderOpenState::find($lockedOrder->id);
-            $meta = [];
-            $frozen = $this->freeze($lockedUser, $lockedOrder, $state, (int) $check['traffic_used'], $meta);
+        }
+        $qrKeyUsed = false;
+        $committed = false;
 
-            $now = time();
-            $refund = new RefundRequest([
-                'refund_no' => BillingDocumentService::documentNumber('RF', $now, 'refund:' . $lockedOrder->id . ':' . $now . ':' . bin2hex(random_bytes(4))),
-                'user_id' => (int) $lockedUser->id,
-                'order_id' => (int) $lockedOrder->id,
-                'trade_no' => (string) $lockedOrder->trade_no,
-                'status' => RefundRequest::STATUS_PENDING,
-                'amount_total' => $check['amount_total'],
-                'amount_cash' => $check['amount_cash'],
-                'amount_handling' => $check['amount_handling'],
-                'amount_balance' => $check['amount_balance'],
-                'payment_id' => $lockedOrder->payment_id,
-                'payment_name' => $check['amount_cash'] > 0 ? mb_substr((string) ($lockedOrder->payment?->name ?? ''), 0, 64) : null,
-                'callback_no' => $check['amount_cash'] > 0 ? (string) $lockedOrder->callback_no : null,
-                'order_type' => (int) $lockedOrder->type,
-                'period' => (string) $lockedOrder->period,
-                'plan_id' => $lockedOrder->plan_id,
-                'plan_name' => mb_substr((string) (((array) ($lockedOrder->plan_snapshot ?? []))['name'] ?? $lockedOrder->plan?->name ?? ('#' . $lockedOrder->plan_id)), 0, 128),
-                'paid_at' => (int) $lockedOrder->paid_at,
-                'traffic_used' => (int) $check['traffic_used'],
-                'traffic_limit' => (int) $check['traffic_limit'],
-                'window_hours' => (int) $check['window_hours'],
-                'reason' => $reason,
-                'reason_text' => $reasonText !== '' ? $reasonText : null,
-                'freeze_snapshot' => $frozen,
-                'meta' => $meta !== [] ? $meta : null,
-                // 冷静期：到点前不发群、用户可撤销。设为 0 分钟就是提交即发、不能撤销
-                'cancel_until' => $now + $settings->cancelMinutes * 60,
-                'locked_at' => $settings->cancelMinutes === 0 ? $now : null,
-                'card_version' => 1,
-                'card_synced_version' => 0,
-            ]);
-            $refund->log('requested', (string) $lockedUser->email);
-            $refund->save();
-            if ($check['amount_cash'] > 0 && $qr !== null) {
-                RefundQr::store((int) $refund->id, $qr);
+        try {
+            $refund = DB::transaction(function () use ($user, $order, $settings, $reason, $reasonText, $qr, $qrKey, &$qrKeyUsed) {
+                $lockedUser = User::lockForUpdate()->find($user->id);
+                $lockedOrder = Order::lockForUpdate()->find($order->id);
+                if (!$lockedUser || !$lockedOrder || (int) $lockedOrder->user_id !== (int) $lockedUser->id) {
+                    throw new RefundException('not_found', '订单不存在');
+                }
+                $check = RefundEligibility::check($lockedUser, $lockedOrder, $settings);
+                if (!$check['eligible']) {
+                    throw RefundException::notEligible((string) $check['reason']);
+                }
+                if ($check['amount_cash'] > 0 && $qr === null) {
+                    throw new RefundException('qr_required', '请上传您的支付宝或微信收款码');
+                }
+                $state = OrderOpenState::find($lockedOrder->id);
+                $meta = [];
+                $frozen = $this->freeze($lockedUser, $lockedOrder, $state, (int) $check['traffic_used'], $meta);
+
+                $now = time();
+                $refund = new RefundRequest([
+                    'refund_no' => BillingDocumentService::documentNumber('RF', $now, 'refund:' . $lockedOrder->id . ':' . $now . ':' . bin2hex(random_bytes(4))),
+                    'user_id' => (int) $lockedUser->id,
+                    'order_id' => (int) $lockedOrder->id,
+                    'trade_no' => (string) $lockedOrder->trade_no,
+                    'status' => RefundRequest::STATUS_PENDING,
+                    'amount_total' => $check['amount_total'],
+                    'amount_cash' => $check['amount_cash'],
+                    'amount_handling' => $check['amount_handling'],
+                    'amount_balance' => $check['amount_balance'],
+                    'payment_id' => $lockedOrder->payment_id,
+                    'payment_name' => $check['amount_cash'] > 0 ? mb_substr((string) ($lockedOrder->payment?->name ?? ''), 0, 64) : null,
+                    'callback_no' => $check['amount_cash'] > 0 ? (string) $lockedOrder->callback_no : null,
+                    'order_type' => (int) $lockedOrder->type,
+                    'period' => (string) $lockedOrder->period,
+                    'plan_id' => $lockedOrder->plan_id,
+                    'plan_name' => mb_substr((string) (((array) ($lockedOrder->plan_snapshot ?? []))['name'] ?? $lockedOrder->plan?->name ?? ('#' . $lockedOrder->plan_id)), 0, 128),
+                    'paid_at' => (int) $lockedOrder->paid_at,
+                    'traffic_used' => (int) $check['traffic_used'],
+                    'traffic_limit' => (int) $check['traffic_limit'],
+                    'window_hours' => (int) $check['window_hours'],
+                    'reason' => $reason,
+                    'reason_text' => $reasonText !== '' ? $reasonText : null,
+                    'freeze_snapshot' => $frozen,
+                    'meta' => $meta !== [] ? $meta : null,
+                    // 冷静期：到点前不发群、用户可撤销。设为 0 分钟就是提交即发、不能撤销
+                    'cancel_until' => $now + $settings->cancelMinutes * 60,
+                    'locked_at' => $settings->cancelMinutes === 0 ? $now : null,
+                    'card_version' => 1,
+                    'card_synced_version' => 0,
+                ]);
+                $refund->log('requested', (string) $lockedUser->email);
+                $refund->save();
+                if ($check['amount_cash'] > 0 && $qr !== null) {
+                    RefundQr::store((int) $refund->id, $qr, $qrKey);
+                    $qrKeyUsed = $qrKey !== null;
+                }
+                return $refund;
+            });
+            $committed = true;
+        } finally {
+            if ($qrKey !== null && !($committed && $qrKeyUsed)) {
+                try {
+                    $qrStorage->delete($qrKey);
+                } catch (\Throwable $e) {
+                    Log::warning('[refund] 申请没成，桶里刚传的收款码没删掉', ['key' => $qrKey, 'error' => mb_substr($e->getMessage(), 0, 300)]);
+                }
             }
-            return $refund;
-        });
+        }
 
         Log::info('[refund] 用户申请退款', ['refund_no' => $refund->refund_no, 'trade_no' => $refund->trade_no, 'user_id' => $refund->user_id]);
         SendBillingMailJob::dispatchRefund($refund, SendBillingMailJob::REFUND_REQUESTED);

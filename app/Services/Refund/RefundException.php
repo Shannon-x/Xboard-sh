@@ -11,6 +11,7 @@ namespace App\Services\Refund;
  *   cancel_locked         冷静期已过或已被认领，用户不能再撤销
  *   qr_required           要原路退回网关的申请没有附收款码（支付商要按收款码退款）
  *   qr_invalid            收款码图片打不开 / 格式不对 / 太大或太小
+ *   qr_upload_failed      收款码写不进 S3 桶（网络、凭据），申请没有提交，用户稍后重试即可
  *   forbidden             没有权限
  *   not_found             退款单不存在
  *   invalid               参数不对

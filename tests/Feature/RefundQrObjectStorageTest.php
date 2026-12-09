@@ -244,11 +244,16 @@ class RefundQrObjectStorageTest extends TestCase
 
         $qr = RefundQr::find($id);
         $this->assertNull($qr->data, '库里不再有图');
-        $this->assertMatchesRegularExpression('#^refund-qr/\d{4}/\d{2}/[0-9a-f-]{36}\.jpg$#', $qr->object_key, 'key 是随机的，不含单号和用户');
-        $stored = $this->objectFor($qr);
-        $this->assertNotNull($stored);
+        $this->assertMatchesRegularExpression('#^refund-qr/\d{4}/\d{2}/[0-9a-f-]{36}\.enc$#', $qr->object_key, 'key 是随机的，不含单号和用户');
+        // 桶里是密文：附件桶是公开的，拿到地址也只能下到乱码
+        $sealed = $this->objectFor($qr);
+        $this->assertNotNull($sealed);
+        $this->assertStringStartsWith('XQR1', $sealed);
+        $this->assertFalse(@getimagesizefromstring($sealed));
+        $stored = RefundQrStorage::make()->get($qr->object_key);
         $this->assertSame(IMAGETYPE_JPEG, getimagesizefromstring($stored)[2]);
         $this->assertSame(strlen($stored), $qr->bytes);
+        $this->assertStringNotContainsString(substr($stored, 100, 64), $sealed);
 
         // 后台：详情只说有没有，图经后端转成 data URL
         $admin = $this->user(['is_admin' => 1]);
@@ -261,6 +266,18 @@ class RefundQrObjectStorageTest extends TestCase
         // 机器人：交到群里之后取原始字节
         RefundRequest::where('id', $id)->update(['locked_at' => time()]);
         $this->assertSame($stored, $this->bot('/qr', ['id' => $id])->assertOk()->assertHeader('Content-Type', 'image/jpeg')->getContent());
+
+        // 密文绑定 key：挪到别的 key 下、或被改过，都解不开
+        $this->objects['/refund-qr-test/refund-qr/moved.enc'] = $sealed;
+        try {
+            RefundQrStorage::make()->get('refund-qr/moved.enc');
+            $this->fail('挪了位置的密文不该解得开');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('解不开', $e->getMessage());
+        }
+        $this->objects['/refund-qr-test/' . $qr->object_key] = substr($sealed, 0, -1) . chr(ord(substr($sealed, -1)) ^ 1);
+        $this->getJson($this->adminPath('/refund/qr?id=' . $id))->assertStatus(500);
+        $this->objects['/refund-qr-test/' . $qr->object_key] = $sealed;
 
         // 桶暂时连不上：后台提示稍后再试，机器人拿到 503（它会改发纯文字卡片），都不会把别的东西当图
         $this->bucketDown = true;
@@ -320,7 +337,8 @@ class RefundQrObjectStorageTest extends TestCase
 
         $moved = RefundQr::find($first->id);
         $this->assertNull($moved->data);
-        $this->assertSame($original, $this->objectFor($moved));
+        $this->assertNotSame($original, $this->objectFor($moved), '桶里是密文');
+        $this->assertSame($original, RefundQrStorage::make()->get($moved->object_key));
         $this->assertSame($original, $moved->binary());
         $this->assertCount(1, $this->objects);
         $cancelled = RefundQr::find($second->id);

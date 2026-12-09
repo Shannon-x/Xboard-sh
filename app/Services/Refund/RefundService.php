@@ -61,7 +61,7 @@ final class RefundService
         $qrKey = null;
         if ($qr !== null && $qrStorage->usesS3()) {
             try {
-                $qrKey = $qrStorage->put($qr->bytes, $qr->mime);
+                $qrKey = $qrStorage->put($qr->bytes);
             } catch (\Throwable $e) {
                 Log::error('[refund] 收款码写入 S3 失败', ['user_id' => $user->id, 'trade_no' => $order->trade_no, 'error' => mb_substr($e->getMessage(), 0, 300)]);
                 throw new RefundException('qr_upload_failed', '收款码暂时没能保存，请稍后再试');

@@ -117,6 +117,10 @@ class ServerService
         return self::availableServersQuery($groupIds)->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
     }
 
+    /**
+     * @param array<int, int|string> $groupIds
+     * @return \Illuminate\Database\Eloquent\Builder<Server>
+     */
     private static function availableServersQuery(array $groupIds): \Illuminate\Database\Eloquent\Builder
     {
         return Server::where(function ($query) use ($groupIds) {

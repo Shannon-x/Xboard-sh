@@ -31,7 +31,8 @@ class NodeUserListCacheTest extends TestCase
         app()->forgetScopedInstances();
         Cache::flush();
         DB::listen(function ($query) {
-            if (str_contains($query->sql, 'from "v2_user"')) {
+            // sqlite 用双引号、MySQL 用反引号括表名
+            if (preg_match('/\bfrom\s+[`"]?v2_user[`"]?(\s|$)/i', $query->sql)) {
                 $this->queries++;
             }
         });

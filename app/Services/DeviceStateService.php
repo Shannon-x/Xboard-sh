@@ -278,6 +278,38 @@ class DeviceStateService
         return $updated;
     }
 
+    /**
+     * 几个用户此刻各自在线的 IP（跨节点合并）和它们所在的节点。滥用预警用它看同时在线的来源网段。
+     *
+     * @param int[] $userIds
+     * @return array<int,array<string,int[]>> 用户 ID => IP => 节点 ID
+     */
+    public function getOnlineIps(array $userIds): array
+    {
+        $userIds = array_values(array_unique(array_filter(array_map('intval', $userIds), fn (int $id) => $id > 0)));
+        if ($userIds === []) {
+            return [];
+        }
+        $hashes = Redis::pipeline(function ($pipe) use ($userIds) {
+            foreach ($userIds as $userId) {
+                $pipe->hgetall(self::PREFIX . $userId);
+            }
+        });
+        $now = time();
+        $result = [];
+        foreach ($userIds as $index => $userId) {
+            $data = $hashes[$index] ?? [];
+            foreach (is_array($data) ? $data : [] as $field => $timestamp) {
+                $split = strpos((string) $field, ':');
+                if ($split === false || $now - (int) $timestamp > self::TTL) {
+                    continue;
+                }
+                $result[$userId][substr($field, $split + 1)][] = (int) substr($field, 0, $split);
+            }
+        }
+        return $result;
+    }
+
     private function countDeviceData(array $data, int $mode, int $now): int
     {
         if ($mode === 1 || $mode === 2) {

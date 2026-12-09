@@ -178,6 +178,8 @@ return [
         App\Providers\OctaneServiceProvider::class,
         App\Providers\PluginServiceProvider::class,
         App\Providers\ProtocolServiceProvider::class,
+        App\Providers\AccessLogServiceProvider::class,
+        App\Providers\AbuseServiceProvider::class,
 
     ],
 

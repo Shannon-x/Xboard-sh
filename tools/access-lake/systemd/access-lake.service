@@ -1,0 +1,19 @@
+[Unit]
+Description=access-lake: merge yesterday's access-log batches into Parquet
+Documentation=https://github.com/Shannon-x/Xboard-sh/blob/master/docs/access-lake.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/access-lake/access-lake nightly
+# 不和面板抢资源：最低优先级，最多用 4 个核。
+Nice=19
+IOSchedulingClass=idle
+CPUQuota=400%
+MemoryMax=8G
+# 只需要读配置、写工作目录。
+ProtectSystem=strict
+ReadWritePaths=/var/lib/access-lake
+PrivateTmp=true
+NoNewPrivileges=true

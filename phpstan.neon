@@ -1,6 +1,10 @@
 includes:
     - vendor/larastan/larastan/extension.neon
     - vendor/nesbot/carbon/extension.neon
+    # 现有问题记在基线里，CI 只拦新增的。修掉一条后基线里那条就「对不上」了，
+    # CI 会报 unmatched，提醒顺手把基线删短：问题只会越来越少（棘轮）。
+    # 重新生成：vendor/bin/phpstan analyse --generate-baseline --memory-limit=2G
+    - phpstan-baseline.neon
 
 parameters:
 
@@ -9,6 +13,11 @@ parameters:
 
     # Level 10 is the highest level
     level: 5
+
+    # 生产镜像是 PHP 8.5（Dockerfile 的 PHP_BASE_VERSION），本地用别的版本跑也按 8.5 分析，结果与 CI 一致
+    phpVersion: 80500
+
+    reportUnmatchedIgnoredErrors: true
 
     ignoreErrors:
         - '#Negated boolean expression is always false\.#'

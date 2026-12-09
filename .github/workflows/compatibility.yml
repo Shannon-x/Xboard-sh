@@ -24,6 +24,21 @@ jobs:
       - run: composer install --no-interaction --prefer-dist
       - run: vendor/bin/phpunit
 
+  static-analysis:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          extensions: mbstring, xml, curl, zip, bcmath, gd, pdo_sqlite, redis
+          tools: composer:v2
+          coverage: none
+      - run: composer install --no-interaction --prefer-dist
+      # 只拦新问题；已有的在 phpstan-baseline.neon。修掉旧问题后基线对不上也会失败，
+      # 这时重新生成基线（见 phpstan.neon 顶部注释）一起提交。
+      - run: vendor/bin/phpstan analyse --no-progress --memory-limit=2G --error-format=github
+
   mysql-upgrade:
     runs-on: ubuntu-latest
     services:

@@ -1,0 +1,1081 @@
+parameters:
+	ignoreErrors:
+		-
+			message: '#^Call to an undefined method Spatie\\DbDumper\\DbDumper\:\:useSingleTransaction\(\)\.$#'
+			identifier: method.notFound
+			count: 1
+			path: app/Console/Commands/BackupDatabase.php
+
+		-
+			message: '#^Parameter \#1 \$callback of method Illuminate\\Support\\LazyCollection\<int,Illuminate\\Database\\Eloquent\\Model\>\:\:each\(\) expects callable\(Illuminate\\Database\\Eloquent\\Model, int\)\: mixed, Closure\(App\\Models\\TicketAttachment\)\: void given\.$#'
+			identifier: argument.type
+			count: 1
+			path: app/Console/Commands/CleanTicketAttachments.php
+
+		-
+			message: '#^Parameter \#1 \$user of static method App\\Services\\EmailVerification\:\:sendReminder\(\) expects App\\Models\\User, Illuminate\\Database\\Eloquent\\Model given\.$#'
+			identifier: argument.type
+			count: 1
+			path: app/Console/Commands/EmailVerifyRemind.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\User\:\:\$plan_options\.$#'
+			identifier: property.notFound
+			count: 2
+			path: app/Console/Commands/GrandfatherAddonGroup.php
+
+		-
+			message: '#^Access to an undefined property Workerman\\Connection\\TcpConnection\:\:\$authTimer\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Console/Commands/NodeWebSocketServer.php
+
+		-
+			message: '#^Access to an undefined property Workerman\\Connection\\TcpConnection\:\:\$extended\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Console/Commands/NodeWebSocketServer.php
+
+		-
+			message: '#^Access to an undefined property Workerman\\Connection\\TcpConnection\:\:\$nodeId\.$#'
+			identifier: property.notFound
+			count: 2
+			path: app/Console/Commands/NodeWebSocketServer.php
+
+		-
+			message: '#^Parameter \#1 \$user of method App\\Models\\BillingDocument\:\:statusFor\(\) expects App\\Models\\User\|null, Illuminate\\Database\\Eloquent\\Model\|null given\.$#'
+			identifier: argument.type
+			count: 1
+			path: app/Console/Commands/PruneBillingDocuments.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$id\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Console/Commands/ResetTraffic.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$next_reset_at\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Console/Commands/ResetTraffic.php
+
+		-
+			message: '#^Parameter \#1 \$user of method App\\Services\\TrafficResetService\:\:calculateNextResetTime\(\) expects App\\Models\\User, Illuminate\\Database\\Eloquent\\Model given\.$#'
+			identifier: argument.type
+			count: 1
+			path: app/Console/Commands/ResetTraffic.php
+
+		-
+			message: '#^Strict comparison using \=\=\= between null and ''store\-not\-found'' will always evaluate to false\.$#'
+			identifier: identical.alwaysFalse
+			count: 1
+			path: app/Console/Commands/TestBTCPay.php
+
+		-
+			message: '#^Deprecated in PHP 8\.4\: Parameter \#1 \$console \(Illuminate\\Console\\Command\) is implicitly nullable via default value null\.$#'
+			identifier: parameter.implicitlyNullable
+			count: 1
+			path: app/Console/Commands/XboardInstall.php
+
+		-
+			message: '#^Parameter &\$body by\-ref type of method App\\Http\\Controllers\\V1\\User\\KnowledgeController\:\:applyReplacementRules\(\) expects string, string\|null given\.$#'
+			identifier: parameterByRef.type
+			count: 1
+			path: app/Http/Controllers/V1/User/KnowledgeController.php
+
+		-
+			message: '#^Parameter \#1 \$plans of static method App\\Services\\PlanCapacity\:\:remaining\(\) expects iterable\<App\\Models\\Plan\>, Illuminate\\Database\\Eloquent\\Collection given\.$#'
+			identifier: argument.type
+			count: 1
+			path: app/Http/Controllers/V1/User/PlanController.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\User\:\:\$plan_options\.$#'
+			identifier: property.notFound
+			count: 3
+			path: app/Http/Controllers/V1/User/UserController.php
+
+		-
+			message: '#^If condition is always true\.$#'
+			identifier: if.alwaysTrue
+			count: 1
+			path: app/Http/Controllers/V1/User/UserController.php
+
+		-
+			message: '#^Cannot cast Carbon\\Carbon to int\.$#'
+			identifier: cast.int
+			count: 1
+			path: app/Http/Controllers/V2/Admin/MailController.php
+
+		-
+			message: '#^Parameter \#1 \$callback of method Illuminate\\Support\\Collection\<int,App\\Models\\MailLog\>\:\:map\(\) contains unresolvable type\.$#'
+			identifier: argument.unresolvableType
+			count: 1
+			path: app/Http/Controllers/V2/Admin/MailController.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\McpCallLog\:\:\$calls\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Http/Controllers/V2/Admin/McpController.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\McpCallLog\:\:\$failed\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Http/Controllers/V2/Admin/McpController.php
+
+		-
+			message: '#^Parameter \#1 \$callback of method Illuminate\\Support\\Collection\<int,Illuminate\\Database\\Eloquent\\Model\>\:\:map\(\) expects callable\(Illuminate\\Database\\Eloquent\\Model, int\)\: array\{id\: int, user_id\: int, email\: string\|null, name\: string, via\: ''oauth''\|''token'', app_name\: string\|null, app_host\: string\|null, can_order\: bool, created_at\: int\|null, last_used_at\: int\|null, expires_at\: int\|null, last_ip\: mixed, calls_7d\: int, orders_total\: int\}, Closure\(Laravel\\Sanctum\\PersonalAccessToken\)\: array\{id\: int, user_id\: int, email\: string\|null, name\: string, via\: ''oauth''\|''token'', app_name\: string\|null, app_host\: string\|null, can_order\: bool, created_at\: int\|null, last_used_at\: int\|null, expires_at\: int\|null, last_ip\: mixed, calls_7d\: int, orders_total\: int\} given\.$#'
+			identifier: argument.type
+			count: 1
+			path: app/Http/Controllers/V2/Admin/McpController.php
+
+		-
+			message: '#^Parameter \#1 \$collection of method Illuminate\\Pagination\\AbstractPaginator\<int,App\\Models\\McpCallLog\>\:\:setCollection\(\) expects Illuminate\\Support\\Collection\<int, App\\Models\\McpCallLog\>, Illuminate\\Support\\Collection\<int, array\{id\: int, user_id\: int, email\: string\|null, token_id\: int, token_name\: string\|null, app_name\: mixed, tool\: string, ok\: bool, \.\.\.\}\> given\.$#'
+			identifier: argument.type
+			count: 1
+			path: app/Http/Controllers/V2/Admin/McpController.php
+
+		-
+			message: '#^Parameter \#1 \$collection of method Illuminate\\Pagination\\AbstractPaginator\<int,Illuminate\\Database\\Eloquent\\Model\>\:\:setCollection\(\) expects Illuminate\\Support\\Collection\<int, Illuminate\\Database\\Eloquent\\Model\>, Illuminate\\Support\\Collection\<int, array\{id\: int, user_id\: int, email\: string\|null, name\: string, via\: string, app_name\: string\|null, app_host\: string\|null, can_order\: bool, \.\.\.\}\> given\.$#'
+			identifier: argument.type
+			count: 1
+			path: app/Http/Controllers/V2/Admin/McpController.php
+
+		-
+			message: '#^Using nullsafe property access on non\-nullable type App\\Models\\Plan\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: app/Http/Controllers/V2/Admin/McpController.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\UserNotificationPref\:\:\$total\.$#'
+			identifier: property.notFound
+			count: 2
+			path: app/Http/Controllers/V2/Admin/NotificationController.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\PaymentVerification\:\:\$refunded_at\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Http/Controllers/V2/Admin/RechargeController.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\RechargeOrder\:\:\$b\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Http/Controllers/V2/Admin/RechargeController.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\RechargeOrder\:\:\$c\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Http/Controllers/V2/Admin/RechargeController.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\RechargeOrder\:\:\$d\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Http/Controllers/V2/Admin/RechargeController.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\RechargeOrder\:\:\$u\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Http/Controllers/V2/Admin/RechargeController.php
+
+		-
+			message: '#^Parameter \#1 \$refunds of static method App\\Services\\Refund\\RefundPresenter\:\:cards\(\) expects iterable\<App\\Models\\RefundRequest\>, array\<int, Illuminate\\Database\\Eloquent\\Model\> given\.$#'
+			identifier: argument.type
+			count: 1
+			path: app/Http/Controllers/V2/Admin/RefundController.php
+
+		-
+			message: '#^Instanceof between Laravel\\Sanctum\\PersonalAccessToken and Laravel\\Sanctum\\PersonalAccessToken will always evaluate to true\.$#'
+			identifier: instanceof.alwaysTrue
+			count: 3
+			path: app/Http/Controllers/V2/Admin/SecurityController.php
+
+		-
+			message: '#^Offset 0 on non\-empty\-list\<string\> on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: app/Http/Controllers/V2/Admin/SecurityController.php
+
+		-
+			message: '#^Offset 1 on array\{string, string, string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: app/Http/Controllers/V2/Admin/SecurityController.php
+
+		-
+			message: '#^Offset 2 on array\{string, string, string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: app/Http/Controllers/V2/Admin/SecurityController.php
+
+		-
+			message: '#^Relation ''admin'' is not found in App\\Models\\AdminAuditLog model\.$#'
+			identifier: larastan.relationExistence
+			count: 1
+			path: app/Http/Controllers/V2/Admin/SecurityController.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>email" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: app/Http/Controllers/V2/Admin/SecurityController.php
+
+		-
+			message: '#^Property App\\Models\\Server\:\:\$show \(bool\) does not accept int\.$#'
+			identifier: assign.propertyType
+			count: 1
+			path: app/Http/Controllers/V2/Admin/Server/ManageController.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>cert_config" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 2
+			path: app/Http/Controllers/V2/Admin/Server/ManageController.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>protocol_settings" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: app/Http/Controllers/V2/Admin/Server/ManageController.php
+
+		-
+			message: '#^Parameter \#1 \$array \(list\<array\{name\: string, total\: int\<1, max\>, last_failed_at\: int\<0, max\>\}\>\) of array_values is already a list, call has no effect\.$#'
+			identifier: arrayValues.list
+			count: 1
+			path: app/Http/Controllers/V2/Admin/SystemController.php
+
+		-
+			message: '#^Relation ''admin'' is not found in App\\Models\\AdminAuditLog model\.$#'
+			identifier: larastan.relationExistence
+			count: 1
+			path: app/Http/Controllers/V2/Admin/SystemController.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\Ticket\:\:\$pending\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Http/Controllers/V2/Admin/TicketController.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\Ticket\:\:\$total\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Http/Controllers/V2/Admin/TicketController.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\User\|Illuminate\\Database\\Eloquent\\Collection\<int, App\\Models\\User\>\:\:\$plan_options\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Http/Controllers/V2/Admin/UserController.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>name" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: app/Http/Controllers/V2/Admin/UserController.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$commission_balance\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Http/Controllers/V2/Admin/WithdrawController.php
+
+		-
+			message: '#^Variable \$config on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.variable
+			count: 1
+			path: app/Http/Controllers/V2/Client/AppController.php
+
+		-
+			message: '#^Match expression does not handle remaining value\: mixed$#'
+			identifier: match.unhandled
+			count: 1
+			path: app/Http/Controllers/V2/RefundBot/BotController.php
+
+		-
+			message: '#^Parameter \#1 \$refunds of static method App\\Services\\Refund\\RefundPresenter\:\:groupCards\(\) expects iterable\<App\\Models\\RefundRequest\>, Illuminate\\Database\\Eloquent\\Collection\<int, Illuminate\\Database\\Eloquent\\Model\> given\.$#'
+			identifier: argument.type
+			count: 1
+			path: app/Http/Controllers/V2/RefundBot/BotController.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Contracts\\Auth\\Authenticatable\:\:\$id\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Http/Middleware/McpAuth.php
+
+		-
+			message: '#^Parameter \#1 \$user of method App\\Services\\Mcp\\McpTokenService\:\:ineligibleReason\(\) expects App\\Models\\User, Illuminate\\Contracts\\Auth\\Authenticatable given\.$#'
+			identifier: argument.type
+			count: 1
+			path: app/Http/Middleware/McpAuth.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Contracts\\Auth\\Authenticatable\:\:\$banned\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Http/Middleware/User.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Contracts\\Auth\\Authenticatable\:\:\$deletion_due_at\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Http/Middleware/User.php
+
+		-
+			message: '#^Access to an undefined property App\\Http\\Resources\\OrderResource\:\:\$plan_snapshot\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Http/Resources/OrderResource.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\Plan\:\:\$customization\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Http/Resources/OrderResource.php
+
+		-
+			message: '#^Method App\\Mcp\\Tools\\CreateOrderTool\:\:place\(\) never returns Laravel\\Mcp\\Response so it can be removed from the return type\.$#'
+			identifier: return.unusedType
+			count: 1
+			path: app/Mcp/Tools/CreateOrderTool.php
+
+		-
+			message: '#^Method App\\Mcp\\Tools\\CreateRechargeTool\:\:place\(\) never returns Laravel\\Mcp\\Response so it can be removed from the return type\.$#'
+			identifier: return.unusedType
+			count: 1
+			path: app/Mcp/Tools/CreateRechargeTool.php
+
+		-
+			message: '#^Instanceof between int\|null and DateTimeInterface will always evaluate to false\.$#'
+			identifier: instanceof.alwaysFalse
+			count: 1
+			path: app/Mcp/Tools/GetTrafficOptionsTool.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\Plan\:\:\$customization\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Mcp/Tools/ListPlansTool.php
+
+		-
+			message: '#^Parameter \#1 \$callback of method Illuminate\\Database\\Eloquent\\Collection\<\(int\|string\),Illuminate\\Database\\Eloquent\\Model\>\:\:map\(\) expects callable\(Illuminate\\Database\\Eloquent\\Model, int\|string\)\: array\{plan_id\: int, name\: string, carrier\: string\|null, segment\: string\|null, tags\: list\<string\>, in_stock\: bool, is_current_plan\: bool, prices\: list\<array\{period\: int\|string, period_name\: string, price_yuan\: numeric\-string\}\>, traffic_gb\: int, device_limit\: int\|null, speed_limit_mbps\: int\|null, payg\: array\{price_per_gb_yuan\: string, min_recharge_yuan\: string\}\|null, traffic_choices\: array\|null, lines\: array, traffic_topup\: array\{price_per_gb_yuan\: string, min_gb\: mixed, max_gb\: mixed\}\|null, description\: string\}, Closure\(App\\Models\\Plan\)\: array\{plan_id\: int, name\: string, carrier\: string\|null, segment\: string\|null, tags\: list\<string\>, in_stock\: bool, is_current_plan\: bool, prices\: list\<array\{period\: int\|string, period_name\: string, price_yuan\: numeric\-string\}\>, traffic_gb\: int, device_limit\: int\|null, speed_limit_mbps\: int\|null, payg\: array\{price_per_gb_yuan\: string, min_recharge_yuan\: string\}\|null, traffic_choices\: array\|null, lines\: array, traffic_topup\: array\{price_per_gb_yuan\: string, min_gb\: mixed, max_gb\: mixed\}\|null, description\: string\} given\.$#'
+			identifier: argument.type
+			count: 1
+			path: app/Mcp/Tools/ListPlansTool.php
+
+		-
+			message: '#^Parameter \#1 \$plans of static method App\\Services\\PlanCapacity\:\:remaining\(\) expects iterable\<App\\Models\\Plan\>, Illuminate\\Database\\Eloquent\\Collection given\.$#'
+			identifier: argument.type
+			count: 1
+			path: app/Mcp/Tools/ListPlansTool.php
+
+		-
+			message: '#^Ternary operator condition is always true\.$#'
+			identifier: ternary.alwaysTrue
+			count: 1
+			path: app/Mcp/Tools/ListTicketsTool.php
+
+		-
+			message: '#^Parameter \#1 \$array \(non\-empty\-list\<array\{line\: ''dedicated''\|''direct''\|''relay''\|''triple'', name\: ''三网优化线路''\|''中转线路''\|''直连线路''\|''透传专线'', rate\: 1\|1\.5\|8\|10, good_for\: ''三网全优，需按教程配置''\|''游戏 / 会议''\|''电信为主''\|''联通 / 移动''\}\>\) of array_values is already a list, call has no effect\.$#'
+			identifier: arrayValues.list
+			count: 1
+			path: app/Mcp/Tools/RecommendPlanTool.php
+
+		-
+			message: '#^Ternary operator condition is always true\.$#'
+			identifier: ternary.alwaysTrue
+			count: 1
+			path: app/Mcp/Tools/SearchHelpTool.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>expired_at" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: app/Models/BillingDocument.php
+
+		-
+			message: '#^Invalid array key type null\.$#'
+			identifier: array.invalidKey
+			count: 1
+			path: app/Models/Plan.php
+
+		-
+			message: '#^Property ''download_path'' does not exist in model\.$#'
+			identifier: rules.modelAppends
+			count: 1
+			path: app/Models/TicketAttachment.php
+
+		-
+			message: '#^Property ''download_url'' does not exist in model\.$#'
+			identifier: rules.modelAppends
+			count: 1
+			path: app/Models/TicketAttachment.php
+
+		-
+			message: '#^Strict comparison using \!\=\= between App\\Models\\Ticket and null will always evaluate to true\.$#'
+			identifier: notIdentical.alwaysTrue
+			count: 2
+			path: app/Models/TicketMessage.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\User\:\:\$plan_options\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Models/User.php
+
+		-
+			message: '#^Call to function is_array\(\) with array will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: app/Models/User.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\Plan\:\:\$customization\.$#'
+			identifier: property.notFound
+			count: 2
+			path: app/Observers/PlanObserver.php
+
+		-
+			message: '#^Parameter \#1 \$array \(list\{0\: non\-falsy\-string, 1\: non\-falsy\-string, 2\: ''udp\-relay\=true'', 3\: non\-falsy\-string, 4\: ''over\-tls\=true'', 5\?\: non\-falsy\-string, 6\?\: non\-falsy\-string\}\) to function array_filter does not contain falsy values, the array will always stay the same\.$#'
+			identifier: arrayFilter.same
+			count: 1
+			path: app/Protocols/QuantumultX.php
+
+		-
+			message: '#^Call to function is_array\(\) with string\|null will always evaluate to false\.$#'
+			identifier: function.impossibleType
+			count: 1
+			path: app/Protocols/SingBox.php
+
+		-
+			message: '#^Strict comparison using \!\=\= between non\-empty\-string and null will always evaluate to true\.$#'
+			identifier: notIdentical.alwaysTrue
+			count: 1
+			path: app/Protocols/Surge.php
+
+		-
+			message: '#^Trait App\\Scope\\FilterScope is used zero times and is not analysed\.$#'
+			identifier: trait.unused
+			count: 1
+			path: app/Scope/FilterScope.php
+
+		-
+			message: '#^Strict comparison using \=\=\= between mixed and null will always evaluate to false\.$#'
+			identifier: identical.alwaysFalse
+			count: 1
+			path: app/Services/AccountDeletion/AccountDeletionArchive.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>id" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: app/Services/AccountDeletion/AccountDeletionArchive.php
+
+		-
+			message: '#^Strict comparison using \=\=\= between int and null will always evaluate to false\.$#'
+			identifier: identical.alwaysFalse
+			count: 1
+			path: app/Services/AdvanceCycleService.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>timestamp" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: app/Services/AdvanceCycleService.php
+
+		-
+			message: '#^Parameter \#1 \$array \(array\{0\: array\{label\: \(array\|string\), amount\: int\}, 1\?\: array\{label\: \(array\|string\), amount\: int\}\}\) of array_values is already a list, call has no effect\.$#'
+			identifier: arrayValues.list
+			count: 1
+			path: app/Services/Billing/BillingDocumentService.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>name" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 5
+			path: app/Services/Billing/BillingDocumentService.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\Order\:\:\$plan_snapshot\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Services/CheckoutService.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\CommissionLog\:\:\$commission_total\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Services/Commission/Leaderboard.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\CommissionLog\:\:\$paid_invitees\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Services/Commission/Leaderboard.php
+
+		-
+			message: '#^Offset ''fetched_at'' on array\{rate\: float, source\: string, fetched_at\: int\} in isset\(\) always exists and is not nullable\.$#'
+			identifier: isset.offset
+			count: 1
+			path: app/Services/Commission/UsdtRateService.php
+
+		-
+			message: '#^Offset ''rate'' on array\{rate\: float, source\: string, fetched_at\: int\} in isset\(\) always exists and is not nullable\.$#'
+			identifier: isset.offset
+			count: 1
+			path: app/Services/Commission/UsdtRateService.php
+
+		-
+			message: '#^PHPDoc tag @return with type array\<string, float\|int\|string\>\|null is not subtype of native type string\|null\.$#'
+			identifier: return.phpDocType
+			count: 1
+			path: app/Services/Commission/UsdtRateService.php
+
+		-
+			message: '#^Offset ''markup_applied'' on array\{rate\: float\|null, source\: string, source_label\: string, fetched_at\: int\|null, is_live\: bool, is_stale\: bool\} in empty\(\) does not exist\.$#'
+			identifier: empty.offset
+			count: 2
+			path: app/Services/Commission/WithdrawalConfig.php
+
+		-
+			message: '#^Static method Redis\:\:pipeline\(\) invoked with 1 parameter, 0 required\.$#'
+			identifier: arguments.count
+			count: 2
+			path: app/Services/DeviceStateService.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\PaymentVerification\:\:\$enforced_at\.$#'
+			identifier: property.notFound
+			count: 2
+			path: app/Services/EnforcedUserPurge.php
+
+		-
+			message: '#^Call to function is_array\(\) with array\<mixed, mixed\> will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: app/Services/MailService.php
+
+		-
+			message: '#^Offset 1 on array\{0\: non\-falsy\-string, 1\: non\-empty\-string, 2\?\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: app/Services/MailService.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>id" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: app/Services/MailService.php
+
+		-
+			message: '#^Call to function is_bool\(\) with bool will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: app/Services/Mcp/McpAccountSettings.php
+
+		-
+			message: '#^Property App\\Models\\User\:\:\$auto_renew \(int\) does not accept bool\.$#'
+			identifier: assign.propertyType
+			count: 1
+			path: app/Services/Mcp/McpAccountSettings.php
+
+		-
+			message: '#^Property App\\Models\\User\:\:\$payg_auto_topup \(int\) does not accept bool\.$#'
+			identifier: assign.propertyType
+			count: 1
+			path: app/Services/Mcp/McpAccountSettings.php
+
+		-
+			message: '#^Strict comparison using \!\=\= between bool and null will always evaluate to true\.$#'
+			identifier: notIdentical.alwaysTrue
+			count: 2
+			path: app/Services/Mcp/McpAccountSettings.php
+
+		-
+			message: '#^Ternary operator condition is always true\.$#'
+			identifier: ternary.alwaysTrue
+			count: 1
+			path: app/Services/Mcp/McpOffers.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\Plan\:\:\$customization\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Services/Mcp/McpPlanAdvisor.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\StatUser\:\:\$billed\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Services/Mcp/McpPlanAdvisor.php
+
+		-
+			message: '#^Access to an undefined property Illuminate\\Database\\Eloquent\\Model\:\:\$id\.$#'
+			identifier: property.notFound
+			count: 2
+			path: app/Services/Mcp/McpPlanAdvisor.php
+
+		-
+			message: '#^Parameter \#1 \$key of method Illuminate\\Database\\Eloquent\\Collection\<\(int\|string\),Illuminate\\Database\\Eloquent\\Model\>\:\:contains\(\) expects \(callable\(Illuminate\\Database\\Eloquent\\Model, int\|string\)\: bool\)\|Illuminate\\Database\\Eloquent\\Model\|int\|string, Closure\(App\\Models\\Plan\)\: bool given\.$#'
+			identifier: argument.type
+			count: 1
+			path: app/Services/Mcp/McpPlanAdvisor.php
+
+		-
+			message: '#^Parameter \#1 \$p of closure expects App\\Models\\Plan, Illuminate\\Database\\Eloquent\\Model given\.$#'
+			identifier: argument.type
+			count: 1
+			path: app/Services/Mcp/McpPlanAdvisor.php
+
+		-
+			message: '#^Parameter \#1 \$plan of method App\\Services\\Mcp\\McpPlanAdvisor\:\:monthlyOption\(\) expects App\\Models\\Plan, Illuminate\\Database\\Eloquent\\Model given\.$#'
+			identifier: argument.type
+			count: 1
+			path: app/Services/Mcp/McpPlanAdvisor.php
+
+		-
+			message: '#^Parameter \#1 \$plan of method App\\Services\\Mcp\\McpPlanAdvisor\:\:paygOption\(\) expects App\\Models\\Plan, Illuminate\\Database\\Eloquent\\Model given\.$#'
+			identifier: argument.type
+			count: 1
+			path: app/Services/Mcp/McpPlanAdvisor.php
+
+		-
+			message: '#^Method App\\Services\\Monitor\\SystemMonitor\:\:report\(\) never assigns null to &\$rawIssues so it can be removed from the by\-ref type\.$#'
+			identifier: parameterByRef.unusedType
+			count: 1
+			path: app/Services/Monitor/SystemMonitor.php
+
+		-
+			message: '#^Parameter \#1 \$serverId of static method App\\Services\\ServerService\:\:getServer\(\) expects int, string given\.$#'
+			identifier: argument.type
+			count: 1
+			path: app/Services/NodeWsProtocol.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\User\:\:\$plan_options\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Services/OrderService.php
+
+		-
+			message: '#^Parameter \#1 \$array \(list\<int\<1, max\>\>\) of array_values is already a list, call has no effect\.$#'
+			identifier: arrayValues.list
+			count: 1
+			path: app/Services/Payg/PaygConfig.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\StatUser\:\:\$total\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Services/Payg/PaygService.php
+
+		-
+			message: '#^If condition is always false\.$#'
+			identifier: if.alwaysFalse
+			count: 1
+			path: app/Services/Payg/PaygService.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\PaymentVerification\:\:\$refunded_at\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Services/PaymentAlertDigest.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\PaymentVerification\:\:\$recheck_at\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Services/PaymentEnforcement.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\PaymentVerification\:\:\$recheck_stage\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Services/PaymentEnforcement.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\PaymentVerification\:\:\$refunded_at\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Services/PaymentEnforcement.php
+
+		-
+			message: '#^Offset ''count'' on array\{count\: int, sample\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 5
+			path: app/Services/PaymentLinkReport.php
+
+		-
+			message: '#^Offset ''sample'' on array\{count\: int, sample\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: app/Services/PaymentLinkReport.php
+
+		-
+			message: '#^Offset ''mismatch''\|''not_found'' on array\{pending\: ''待重试'', ok\: ''一致'', not_found\: ''网关查不到'', mismatch\: ''金额或单号不符'', refunded\: ''网关未付或已退款'', error\: ''查询出错'', skipped\: ''跳过''\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: app/Services/PaymentVerificationService.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\Plan\:\:\$customization\.$#'
+			identifier: property.notFound
+			count: 7
+			path: app/Services/PlanCustomizationService.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\User\:\:\$plan_options\.$#'
+			identifier: property.notFound
+			count: 4
+			path: app/Services/PlanCustomizationService.php
+
+		-
+			message: '#^Instanceof between int\|null and DateTimeInterface will always evaluate to false\.$#'
+			identifier: instanceof.alwaysFalse
+			count: 1
+			path: app/Services/PlanCustomizationService.php
+
+		-
+			message: '#^Parameter \#1 \$callback of method Illuminate\\Support\\LazyCollection\<int,App\\Models\\User\>\:\:map\(\) contains unresolvable type\.$#'
+			identifier: argument.unresolvableType
+			count: 1
+			path: app/Services/PlanCustomizationService.php
+
+		-
+			message: '#^Strict comparison using \!\=\= between int\<0, 100000000\> and null will always evaluate to true\.$#'
+			identifier: notIdentical.alwaysTrue
+			count: 1
+			path: app/Services/PlanCustomizationService.php
+
+		-
+			message: '#^Strict comparison using \!\=\= between mixed and null will always evaluate to true\.$#'
+			identifier: notIdentical.alwaysTrue
+			count: 1
+			path: app/Services/PlanCustomizationService.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>plan_options" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: app/Services/PlanCustomizationService.php
+
+		-
+			message: '#^Strict comparison using \=\=\= between 2 and 2 will always evaluate to true\.$#'
+			identifier: identical.alwaysTrue
+			count: 1
+			path: app/Services/Plugin/HookManager.php
+
+		-
+			message: '#^Call to function method_exists\(\) with ZipArchive and ''getExternalAttribut…'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: app/Services/Plugin/PluginManager.php
+
+		-
+			message: '#^Parameter \#1 \$array \(list\<int\>\) of array_values is already a list, call has no effect\.$#'
+			identifier: arrayValues.list
+			count: 1
+			path: app/Services/Recharge/RechargeConfig.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\PaymentVerification\:\:\$refunded_at\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Services/Refund/RefundEligibility.php
+
+		-
+			message: '#^Call to function is_array\(\) with array will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: app/Services/Refund/RefundEligibility.php
+
+		-
+			message: '#^Offset 2 on array\{0\: int\<0, max\>, 1\: int\<0, max\>, 2\: int, 3\: string, mime\: string, channels\?\: int, bits\?\: int\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: app/Services/Refund/RefundQrImage.php
+
+		-
+			message: '#^Parameter \#1 \$refunds of static method App\\Services\\Refund\\RefundPresenter\:\:groupCards\(\) expects iterable\<App\\Models\\RefundRequest\>, Illuminate\\Database\\Eloquent\\Collection\<int, Illuminate\\Database\\Eloquent\\Model\> given\.$#'
+			identifier: argument.type
+			count: 1
+			path: app/Services/Refund/RefundQueue.php
+
+		-
+			message: '#^Call to function is_array\(\) with array will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: app/Services/Refund/RefundService.php
+
+		-
+			message: '#^Expression on left side of \?\? is not nullable\.$#'
+			identifier: nullCoalesce.expr
+			count: 1
+			path: app/Services/Refund/RefundService.php
+
+		-
+			message: '#^Strict comparison using \!\=\= between App\\Services\\Refund\\RefundQrImage and null will always evaluate to true\.$#'
+			identifier: notIdentical.alwaysTrue
+			count: 1
+			path: app/Services/Refund/RefundService.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>name" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: app/Services/Refund/RefundService.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\PaymentVerification\:\:\$recheck_at\.$#'
+			identifier: property.notFound
+			count: 5
+			path: app/Services/RefundWatchService.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\PaymentVerification\:\:\$recheck_stage\.$#'
+			identifier: property.notFound
+			count: 3
+			path: app/Services/RefundWatchService.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\PaymentVerification\:\:\$refunded_at\.$#'
+			identifier: property.notFound
+			count: 2
+			path: app/Services/RefundWatchService.php
+
+		-
+			message: '#^Using nullsafe property access "\?\-\>id" on left side of \?\? is unnecessary\. Use \-\> instead\.$#'
+			identifier: nullsafe.neverNull
+			count: 1
+			path: app/Services/RestockNotifier.php
+
+		-
+			message: '#^PHPDoc tag @param references unknown parameter\: \$groupIds$#'
+			identifier: parameter.notFound
+			count: 1
+			path: app/Services/ServerService.php
+
+		-
+			message: '#^Call to function method_exists\(\) with ZipArchive and ''getExternalAttribut…'' will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: app/Services/ThemeService.php
+
+		-
+			message: '#^Variable \$currentTheme might not be defined\.$#'
+			identifier: variable.undefined
+			count: 1
+			path: app/Services/ThemeService.php
+
+		-
+			message: '#^Method App\\Services\\TicketAttachment\\Storage\\S3AttachmentStorage\:\:temporaryUrl\(\) never returns null so it can be removed from the return type\.$#'
+			identifier: return.unusedType
+			count: 1
+			path: app/Services/TicketAttachment/Storage/S3AttachmentStorage.php
+
+		-
+			message: '#^Offset ''access_key''\|''bucket''\|''secret_key'' on array\{endpoint\: string, region\: string, bucket\: string, access_key\: string, secret_key\: string, path_style\: bool, prefix\: string, public_url\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: app/Services/TicketAttachment/Storage/S3AttachmentStorage.php
+
+		-
+			message: '#^Offset ''endpoint'' on array\{endpoint\: string, region\: string, bucket\: string, access_key\: string, secret_key\: string, path_style\: bool, prefix\: string, public_url\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: app/Services/TicketAttachment/Storage/S3AttachmentStorage.php
+
+		-
+			message: '#^Offset ''path_style'' on array\{endpoint\: string, region\: string, bucket\: string, access_key\: string, secret_key\: string, path_style\: bool, prefix\: string, public_url\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: app/Services/TicketAttachment/Storage/S3AttachmentStorage.php
+
+		-
+			message: '#^Offset ''prefix'' on array\{endpoint\: string, region\: string, bucket\: string, access_key\: string, secret_key\: string, path_style\: bool, prefix\: string, public_url\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: app/Services/TicketAttachment/Storage/S3AttachmentStorage.php
+
+		-
+			message: '#^Offset ''public_url'' on array\{endpoint\: string, region\: string, bucket\: string, access_key\: string, secret_key\: string, path_style\: bool, prefix\: string, public_url\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: app/Services/TicketAttachment/Storage/S3AttachmentStorage.php
+
+		-
+			message: '#^Offset ''region'' on array\{endpoint\: string, region\: string, bucket\: string, access_key\: string, secret_key\: string, path_style\: bool, prefix\: string, public_url\: string\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: app/Services/TicketAttachment/Storage/S3AttachmentStorage.php
+
+		-
+			message: '#^Strict comparison using \=\=\= between non\-falsy\-string and '''' will always evaluate to false\.$#'
+			identifier: identical.alwaysFalse
+			count: 1
+			path: app/Services/TicketAttachment/Storage/S3SignatureV4.php
+
+		-
+			message: '#^Offset ''mime'' on array\{0\: int\<0, max\>, 1\: int\<0, max\>, 2\: int, 3\: string, mime\: string, channels\?\: int, bits\?\: int\} on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 1
+			path: app/Services/TicketAttachmentService.php
+
+		-
+			message: '#^Result of && is always false\.$#'
+			identifier: booleanAnd.alwaysFalse
+			count: 1
+			path: app/Services/TicketCategory/TicketCategories.php
+
+		-
+			message: '#^Strict comparison using \=\=\= between \*NEVER\* and 1 will always evaluate to false\.$#'
+			identifier: identical.alwaysFalse
+			count: 1
+			path: app/Services/TicketCategory/TicketCategories.php
+
+		-
+			message: '#^Left side of && is always true\.$#'
+			identifier: booleanAnd.leftAlwaysTrue
+			count: 2
+			path: app/Services/TicketService.php
+
+		-
+			message: '#^Property App\\Models\\Ticket\:\:\$level \(string\|null\) does not accept int\.$#'
+			identifier: assign.propertyType
+			count: 1
+			path: app/Services/TicketService.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\StatUser\:\:\$bytes\.$#'
+			identifier: property.notFound
+			count: 1
+			path: app/Services/Traffic/TrafficReminderService.php
+
+		-
+			message: '#^Instanceof between int\|null and DateTimeInterface will always evaluate to false\.$#'
+			identifier: instanceof.alwaysFalse
+			count: 1
+			path: app/Services/TrafficResetService.php
+
+		-
+			message: '#^Access to an undefined property App\\Models\\User\:\:\$plan_options\.$#'
+			identifier: property.notFound
+			count: 3
+			path: app/Services/UserService.php
+
+		-
+			message: '#^Instanceof between int\<min, \-1\>\|int\<1, max\> and DateTimeInterface will always evaluate to false\.$#'
+			identifier: instanceof.alwaysFalse
+			count: 1
+			path: app/Services/UserService.php
+
+		-
+			message: '#^Parameter \#2 \$callback of function array_filter expects \(callable\(string\)\: bool\)\|null, ''strlen'' given\.$#'
+			identifier: argument.type
+			count: 1
+			path: app/Support/EpayV2.php
+
+		-
+			message: '#^Call to function is_array\(\) with array will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: app/Support/PaymentGatewayBinding.php
+
+		-
+			message: '#^Call to function is_string\(\) with array will always evaluate to false\.$#'
+			identifier: function.impossibleType
+			count: 1
+			path: app/Support/PaymentGatewayBinding.php
+
+		-
+			message: '#^Result of \|\| is always false\.$#'
+			identifier: booleanOr.alwaysFalse
+			count: 1
+			path: app/Support/PaymentGatewayBinding.php
+
+		-
+			message: '#^Strict comparison using \=\=\= between string and null will always evaluate to false\.$#'
+			identifier: identical.alwaysFalse
+			count: 2
+			path: app/Support/PaymentGatewayBinding.php
+
+		-
+			message: '#^Strict comparison using \!\=\= between ''Connection''\|''cURL''\|''HTTP ''\|''resolve''\|''sign''\|''timed out''\|''timeout''\|''关闭''\|''单笔''\|''商户不存在''\|''国内 IP''\|''国内IP''\|''地址不认''\|''境外''\|''密钥''\|''已存在''\|''应答不是 JSON''\|''无可用''\|''无满足''\|''暂停''\|''最大金额''\|''最小金额''\|''未开通''\|''未适配到通道''\|''没有可用''\|''海外''\|''签名''\|''维护''\|''订单号重复''\|''订单已存在''\|''通道不存在''\|''配置''\|''金额不符''\|''金额范围''\|''限额'' and '''' will always evaluate to true\.$#'
+			identifier: notIdentical.alwaysTrue
+			count: 1
+			path: app/Support/PaymentLinkStats.php
+
+		-
+			message: '#^Variable \$total on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.variable
+			count: 1
+			path: app/Support/PaymentMetrics.php
+
+		-
+			message: '#^Call to static method beginForSubject\(\) on an unknown class Plugin\\PaymentAttempt\\Support\\Attempts\.$#'
+			identifier: class.notFound
+			count: 1
+			path: app/Support/PaymentSessions.php
+
+		-
+			message: '#^Call to static method creditDuplicate\(\) on an unknown class Plugin\\PaymentAttempt\\Support\\Attempts\.$#'
+			identifier: class.notFound
+			count: 1
+			path: app/Support/PaymentSessions.php
+
+		-
+			message: '#^Call to static method enabled\(\) on an unknown class Plugin\\PaymentAttempt\\Support\\Attempts\.$#'
+			identifier: class.notFound
+			count: 1
+			path: app/Support/PaymentSessions.php
+
+		-
+			message: '#^Call to static method find\(\) on an unknown class Plugin\\PaymentAttempt\\Support\\Attempts\.$#'
+			identifier: class.notFound
+			count: 2
+			path: app/Support/PaymentSessions.php
+
+		-
+			message: '#^Call to static method refAware\(\) on an unknown class Plugin\\PaymentAttempt\\Support\\Attempts\.$#'
+			identifier: class.notFound
+			count: 2
+			path: app/Support/PaymentSessions.php
+
+		-
+			message: '#^Call to static method resolveTradeNo\(\) on an unknown class Plugin\\PaymentAttempt\\Support\\Attempts\.$#'
+			identifier: class.notFound
+			count: 1
+			path: app/Support/PaymentSessions.php
+
+		-
+			message: '#^Call to static method settle\(\) on an unknown class Plugin\\PaymentAttempt\\Support\\Attempts\.$#'
+			identifier: class.notFound
+			count: 1
+			path: app/Support/PaymentSessions.php
+
+		-
+			message: '#^Strict comparison using \!\=\= between non\-falsy\-string and '''' will always evaluate to true\.$#'
+			identifier: notIdentical.alwaysTrue
+			count: 1
+			path: app/Support/SchedulerWatchdog.php
+
+		-
+			message: '#^Call to function is_string\(\) with string will always evaluate to true\.$#'
+			identifier: function.alreadyNarrowedType
+			count: 1
+			path: app/Support/SurgePolicyGroups.php
+
+		-
+			message: '#^Offset 0 on non\-empty\-list\<string\> on left side of \?\? always exists and is not nullable\.$#'
+			identifier: nullCoalesce.offset
+			count: 2
+			path: app/Utils/Helper.php

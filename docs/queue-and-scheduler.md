@@ -104,7 +104,7 @@ mail_transactional 60、mail_bulk 900，旧队列 send_email 120、send_email_ma
 | horizon:snapshot | 每 5 分钟 | Horizon 指标快照 |
 | renew:auto | 每小时 | 余额自动续费 |
 | check:auto-increment | 每小时 | 自增主键耗尽告警 |
-| xboard:statistics / reset:log / ticket:clean-attachments / billing:prune-documents / commission:period-sweep | 每天凌晨 | |
+| xboard:statistics / reset:log / ticket:clean-attachments / billing:prune-documents / refund:prune-qr / commission:period-sweep | 每天凌晨 | |
 | mail:delivery-digest 09:00、send:remindMail 11:30、email-verify:remind 11:35、commission:notify-digest 12:00 | 每天 | 邮件类 |
 | monitor:check | 每分钟 | 面板巡检，见[巡检与告警](#巡检与告警) |
 

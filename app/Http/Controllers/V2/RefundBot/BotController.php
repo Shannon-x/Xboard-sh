@@ -15,6 +15,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
 
 /**
@@ -191,11 +192,18 @@ class BotController extends Controller
     {
         $id = (string) $request->input('id', '');
         $refund = ctype_digit($id) ? RefundRequest::forGroup()->find((int) $id) : null;
-        $qr = $refund ? RefundQr::find($refund->id) : null;
+        $qr = $refund ? RefundQr::whereKey($refund->id)->available()->first() : null;
         if (!$qr) {
             return $this->error('not_found', '这笔退款没有收款码', 404);
         }
-        return response($qr->binary(), 200, [
+        try {
+            $binary = $qr->binary();
+        } catch (\RuntimeException $e) {
+            // 桶暂时取不到：机器人会改发纯文字卡片，下次重画卡片时再取
+            Log::warning('[refund] 机器人取收款码失败', ['refund_id' => $qr->refund_id, 'error' => mb_substr($e->getMessage(), 0, 300)]);
+            return $this->error('unavailable', '收款码暂时取不到', 503);
+        }
+        return response($binary, 200, [
             'Content-Type' => $qr->mime,
             'Cache-Control' => 'no-store',
         ]);

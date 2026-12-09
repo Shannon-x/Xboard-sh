@@ -59,6 +59,10 @@ class ServerSave extends FormRequest
             'reality_settings.public_key' => 'nullable|string',
             'reality_settings.private_key' => 'nullable|string',
             'reality_settings.short_id' => 'nullable|string',
+            // 临时过渡字段（见 Server::REALITY_CONFIGURATION）。必须列出，否则 validated() 会剥掉
+            'reality_settings.extra_names' => 'nullable|array|max:16',
+            'reality_settings.extra_names.*.server_name' => 'required|string|max:253',
+            'reality_settings.extra_names.*.dest' => 'required|string|max:300',
         ],
         'hysteria' => [
             'version' => 'required|integer',
@@ -89,6 +93,10 @@ class ServerSave extends FormRequest
             'reality_settings.public_key' => 'nullable|string',
             'reality_settings.private_key' => 'nullable|string',
             'reality_settings.short_id' => 'nullable|string',
+            // 临时过渡字段（见 Server::REALITY_CONFIGURATION）。必须列出，否则 validated() 会剥掉
+            'reality_settings.extra_names' => 'nullable|array|max:16',
+            'reality_settings.extra_names.*.server_name' => 'required|string|max:253',
+            'reality_settings.extra_names.*.dest' => 'required|string|max:300',
         ],
         'socks' => [
         ],

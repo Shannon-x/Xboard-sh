@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Support\NodeUserListCache;
 use App\Console\Commands\NodeWebSocketServer;
 use App\Console\Commands\PushExpiredUsers;
 use App\Jobs\TrafficReportJob;
@@ -327,8 +328,9 @@ class NodeWebSocketProtocolTest extends TestCase
         $this->assertSame([['event' => 'sync.ok', 'data' => ['seq' => 1, 'config' => 'same', 'users' => 'same']]], $frames);
         $this->assertNotNull(Cache::get(CacheKey::get('SERVER_VLESS_LAST_CHECK_AT', $node->id)));
 
-        // 推送丢了：名单变了
+        // 推送丢了：名单变了（面板这边照常失效了名单缓存，只是推送没到节点）
         $this->user(2);
+        NodeUserListCache::invalidate();
         $frames = $this->ws($node, 'sync.check', ['seq' => 2, 'config_etag' => $configEtag, 'users_etag' => $usersEtag]);
         $this->assertSame(['sync.users', 'sync.ok'], array_column($frames, 'event'));
         $this->assertSame([1, 2], array_map(fn ($u) => (int) $u->id, $frames[0]['data']['users']));

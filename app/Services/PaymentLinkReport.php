@@ -6,6 +6,7 @@ use App\Models\Order;
 use App\Models\Payment;
 use App\Models\RechargeOrder;
 use App\Support\AdminAlert;
+use App\Support\Binomial;
 use App\Support\PaymentLinkStats;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Cache;
@@ -16,18 +17,24 @@ use Illuminate\Support\Facades\Cache;
  * - dailyLines()：给 23:30 的付款核验日报追加「各通道拉取成功 / 失败、失败原因、付款数、转化率」。
  * - checkHealth()：白天每 15 分钟看一次，失败率高或「拉到了链接却一直没人付」时推管理员，
  *   同一通道同一类告警 3 小时最多一次。
+ *
+ * 两类告警都用精确单侧二项检验判断（App\Support\Binomial），不再写死「至少几次、过半失败」：
+ * 问的是「健康通道上出现这组数有多意外」，概率低于 1% 才告警。样本少时要更极端才响，
+ * 样本多时比例不高也能看出问题。以前的门槛在 20% 转化的通道上，6 个链接没人付就告警，
+ * 健康时也有 0.8⁶ ≈ 26% 的机会碰上；100 次拉取失败 30 次（平时 2%）却因为没过半不告警。
  */
 final class PaymentLinkReport
 {
-    /** 失败率告警：最近 60 分钟至少这么多次拉取，且失败占比不低于下面的比例 */
+    /** 两类告警共用的显著性水平：健康通道上出现这组数的概率低于它才告警 */
+    public const ALPHA = 0.01;
+    /** 失败率告警：看最近 60 分钟 */
     public const FAIL_WINDOW = 3600;
-    public const FAIL_MIN_ATTEMPTS = 5;
-    public const FAIL_RATE = 0.5;
-    /** 没人付款告警：最近 2 小时（刚拉的 10 分钟不算）拉成功至少这么多次，一笔都没付，而平时转化率不低于下面的值 */
+    /** 健康通道拉取失败率按不超过 10% 算；前 7 天自己的失败率更高（且样本够）就按自己的算 */
+    public const FAIL_HEALTHY_RATE = 0.10;
+    public const FAIL_BASELINE_MIN_ATTEMPTS = 50;
+    /** 没人付款告警：最近 2 小时（刚拉的 10 分钟不算）拉成功的链接一笔都没付；按前 7 天这个通道自己的转化率判断 */
     public const UNPAID_WINDOW = 7200;
     public const UNPAID_SKIP = 600;
-    public const UNPAID_MIN_LINKS = 6;
-    public const UNPAID_BASELINE_RATE = 0.2;
     public const UNPAID_BASELINE_MIN_LINKS = 20;
     public const ALERT_COOLDOWN = 3 * 3600;
 
@@ -96,32 +103,42 @@ final class PaymentLinkReport
             }
             $name = TelegramService::escapeHtml((string) $payment->name);
 
+            $today = Carbon::createFromTimestamp($now)->startOfDay();
             $w = PaymentLinkStats::window($paymentId, self::FAIL_WINDOW, 0, $now);
             $attempts = $w['ok'] + $w['fail'];
-            if ($attempts >= self::FAIL_MIN_ATTEMPTS && $w['fail'] / $attempts >= self::FAIL_RATE
+            $healthyFailRate = $this->healthyFailRate($paymentId, $today);
+            if (Binomial::surprising($attempts, $w['fail'], $healthyFailRate, self::ALPHA)
                 && Cache::add("payment_link_alert:fail:{$paymentId}", 1, self::ALERT_COOLDOWN)) {
                 $reasons = PaymentLinkStats::day(date('Ymd', $now))[$paymentId]['reasons'] ?? [];
                 uasort($reasons, fn ($a, $b) => ($b['count'] ?? 0) <=> ($a['count'] ?? 0));
                 $top = array_key_first($reasons);
                 AdminAlert::send(sprintf(
-                    "⚠️ <b>支付通道拉取失败偏多</b>\n#%d %s 最近 1 小时拉取 %d 次，失败 %d 次（%s）%s\n客户在这个通道付不了款，考虑临时停用或换通道。",
+                    "⚠️ <b>支付通道拉取失败偏多</b>\n#%d %s 最近 1 小时拉取 %d 次，失败 %d 次（%s）%s，平时不超过 %s。\n客户在这个通道付不了款，考虑临时停用或换通道。",
                     $paymentId,
                     $name,
                     $attempts,
                     $w['fail'],
                     self::percent($w['fail'], $attempts),
-                    $top !== null ? '，主要是「' . TelegramService::escapeHtml((string) $top) . '」' : ''
+                    $top !== null ? '，主要是「' . TelegramService::escapeHtml((string) $top) . '」' : '',
+                    round($healthyFailRate * 100) . '%'
                 ), 'html');
                 $sent++;
             }
 
+            // 统计按网关单号去重（同一张单反复点「去支付」只算一次），这里的「链接」≈ 订单，
+            // 与基线里的「付款笔数 / 拉成功次数」是同一个口径。
             $links = PaymentLinkStats::window($paymentId, self::UNPAID_WINDOW, self::UNPAID_SKIP, $now)['ok'];
-            if ($links < self::UNPAID_MIN_LINKS) {
+            if ($links === 0) {
                 continue;
             }
-            $baseline = $this->baseline($paymentId, Carbon::createFromTimestamp($now)->startOfDay());
-            if ($baseline === null || $baseline['ok'] < self::UNPAID_BASELINE_MIN_LINKS
-                || $baseline['paid'] / $baseline['ok'] < self::UNPAID_BASELINE_RATE) {
+            $baseline = $this->baseline($paymentId, $today);
+            if ($baseline === null || $baseline['ok'] < self::UNPAID_BASELINE_MIN_LINKS) {
+                continue;
+            }
+            // 「没付」当作一次失败：健康时每个链接没人付的概率是 1 − 平时转化率，
+            // links 个全没人付的概率 = (1 − 转化率)^links
+            $conversion = min(1.0, $baseline['paid'] / $baseline['ok']);
+            if (!Binomial::surprising($links, $links, 1.0 - $conversion, self::ALPHA)) {
                 continue;
             }
             if ($this->paidCount($paymentId, $now - self::UNPAID_WINDOW, $now) === 0
@@ -150,6 +167,26 @@ final class PaymentLinkReport
                 ->where('status', RechargeOrder::STATUS_COMPLETED)
                 ->whereBetween('paid_at', [$from, $to])
                 ->count();
+    }
+
+    /**
+     * 这个通道健康时的拉取失败率：前 7 天（不含 $day）自己的失败率，样本不够时按 FAIL_HEALTHY_RATE；
+     * 两者取大 —— 平时就失败多的通道不至于天天响，平时几乎不失败的通道也不会因为一两次失败就响。
+     */
+    private function healthyFailRate(int $paymentId, Carbon $day): float
+    {
+        $ok = 0;
+        $fail = 0;
+        for ($i = 1; $i <= 7; $i++) {
+            $row = PaymentLinkStats::day($day->copy()->subDays($i)->format('Ymd'))[$paymentId] ?? null;
+            $ok += (int) ($row['ok'] ?? 0);
+            $fail += (int) ($row['fail'] ?? 0);
+        }
+        $attempts = $ok + $fail;
+        if ($attempts < self::FAIL_BASELINE_MIN_ATTEMPTS) {
+            return self::FAIL_HEALTHY_RATE;
+        }
+        return max(self::FAIL_HEALTHY_RATE, $fail / $attempts);
     }
 
     /**

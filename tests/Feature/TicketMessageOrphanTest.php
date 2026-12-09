@@ -43,7 +43,7 @@ class TicketMessageOrphanTest extends TestCase
         $ticket = $service->createTicket($user->id, '节点套餐升级问题', 0, '增购的三网线路是哪几只？');
         $service->replyByAdmin($ticket->id, '是那 10 只 x10 的线路。', $admin->id);
 
-        $rows = TicketMessage::where('ticket_id', $ticket->id)->orderBy('id')->get()->toArray();
+        $rows = $ticket->messages()->orderBy('id')->get()->toArray();
 
         $this->assertCount(2, $rows);
         $this->assertTrue($rows[0]['is_from_user']);

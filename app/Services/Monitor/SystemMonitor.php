@@ -2,11 +2,13 @@
 
 namespace App\Services\Monitor;
 
+use App\Models\Server;
 use App\Services\Mail\MailRelay;
 use App\Services\TelegramService;
 use App\Support\AdminAlert;
 use App\Support\SchedulerHeartbeat;
 use App\Support\SchedulerWatchdog;
+use App\Utils\CacheKey;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -23,6 +25,8 @@ final class SystemMonitor
     public const LAST_CHECK = 'monitor:last_check_at';
     private const OPEN_ISSUES = 'monitor:open_issues';
     private const HEARTBEAT_PUSH = 'monitor:heartbeat_push';
+
+    private const PRESSURE_SOURCE_LABELS = ['cpu' => ' CPU', 'sessions' => '连接名额', 'egress' => '出口带宽', 'memory' => '内存'];
 
     /** 每分钟一次：投金丝雀、出报告、发告警、推外部心跳 */
     public static function check(?int $now = null): array
@@ -60,6 +64,7 @@ final class SystemMonitor
             'schedule' => self::schedule($now),
             'mail_relay' => self::mailRelay(),
             'alerting' => self::alerting(),
+            'nodes' => self::nodePressure($now),
         ];
         $rawIssues = self::issues($report, $now);
         $report['issues'] = self::withSince($rawIssues, $now);
@@ -139,6 +144,15 @@ final class SystemMonitor
         if ($report['mail_relay']['enabled'] !== [] && !$report['mail_relay']['online']) {
             $add('mail_relay:offline', 'warning', 'Rust 邮件投递服务离线，邮件已自动改由面板直发',
                 '开了投递服务的通道：' . implode('、', $report['mail_relay']['enabled']) . '。邮件照常发，但速度和服务商限额保护都没了。请检查 mail-relay 容器。', true, 180);
+        }
+
+        $pressureMinutes = max(1, (int) config('monitor.node_pressure_minutes', 10));
+        foreach ($report['nodes'] ?? [] as $node) {
+            $source = self::PRESSURE_SOURCE_LABELS[$node['source'] ?? ''] ?? null;
+            $add("node:pressure:{$node['id']}", 'warning', "节点「{$node['name']}」持续高负载",
+                '最近一次上报 pressure ' . round($node['pressure'] * 100) . '%' . ($source !== null ? "，主要是{$source}" : '')
+                . "，已持续超过 {$pressureMinutes} 分钟。这台上的用户会变慢；考虑加机器、把部分用户分到别的节点，或调低这台的倍率吸引力。",
+                true, $pressureMinutes * 60);
         }
 
         $alerting = $report['alerting'];
@@ -284,6 +298,53 @@ final class SystemMonitor
         $order = ['overdue' => 0, 'failed' => 1, 'running' => 2, 'never' => 3, 'ok' => 4];
         usort($rows, fn ($a, $b) => [$order[$a['status']], (int) $a['interval'], $a['command']] <=> [$order[$b['status']], (int) $b['interval'], $b['command']]);
         return $rows;
+    }
+
+    /**
+     * 节点上报的 pressure（见 NodeRuntimeMetrics::pressure）达到阈值的节点。只看 5 分钟内还在上报的：
+     * 掉线由节点离线告警管，不在这里重复。持续多久才告警由 issues() 的 notify_after 控制。
+     *
+     * @return list<array{id: int, name: string, type: string, pressure: float, source: string|null}>
+     */
+    private static function nodePressure(int $now): array
+    {
+        $threshold = (float) config('monitor.node_pressure', 0.8);
+        if ($threshold <= 0) {
+            return [];
+        }
+        try {
+            $servers = Server::query()
+                ->where(fn ($q) => $q->whereNull('parent_id')->orWhere('parent_id', 0)) // 子节点共用父节点的指标
+                ->get(['id', 'name', 'type']);
+            if ($servers->isEmpty()) {
+                return [];
+            }
+            $keys = [];
+            foreach ($servers as $server) {
+                $keys[$server->id] = CacheKey::get('SERVER_' . strtoupper((string) $server->type) . '_METRICS', $server->id);
+            }
+            $metrics = Cache::many(array_values($keys));
+            $hot = [];
+            foreach ($servers as $server) {
+                $m = $metrics[$keys[$server->id]] ?? null;
+                if (!is_array($m) || !isset($m['pressure']) || $now - (int) ($m['updated_at'] ?? 0) > 300) {
+                    continue;
+                }
+                if ((float) $m['pressure'] >= $threshold) {
+                    $hot[] = [
+                        'id' => (int) $server->id,
+                        'name' => (string) $server->name,
+                        'type' => (string) $server->type,
+                        'pressure' => (float) $m['pressure'],
+                        'source' => $m['pressure_source'] ?? null,
+                    ];
+                }
+            }
+            return $hot;
+        } catch (\Throwable $e) {
+            Log::warning('[monitor] 读节点负载失败', ['error' => $e->getMessage()]);
+            return [];
+        }
     }
 
     private static function mailRelay(): array

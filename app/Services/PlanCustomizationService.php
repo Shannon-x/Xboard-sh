@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Support\NodeUserListCache;
 use App\Exceptions\ApiException;
 use App\Models\Order;
 use App\Models\Plan;
@@ -722,6 +723,8 @@ class PlanCustomizationService
 
     public static function forgetAddonCaches(): void
     {
+        // 增值 / 包含组变了，节点名单走的分支跟着变
+        NodeUserListCache::invalidateAfterCommit();
         self::forgetAddonMembershipCache();
         Cache::forget(self::CACHE_GROUP_NAMES);
         Cache::forget(self::CACHE_GROUP_SERVER_COUNTS);

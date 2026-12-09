@@ -17,6 +17,10 @@ class CouponController extends Controller
         if (!is_string($code) || trim($code) === '') {
             return $this->fail([422, __('Coupon cannot be empty')]);
         }
+        // period[]=x 原来在 PlanService::getPeriodKey(string) 处 TypeError → 500
+        $request->validate([
+            'period' => 'nullable|string',
+        ]);
         $couponService = new CouponService($code);
         $couponService->setPlanId($request->input('plan_id'));
         $couponService->setUserId($request->user()->id);

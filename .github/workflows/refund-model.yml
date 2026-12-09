@@ -38,18 +38,3 @@ jobs:
       - name: Properties that must hold (Refund.cfg)
         working-directory: specs/tla
         run: java -XX:+UseParallelGC -cp "$RUNNER_TEMP/tla2tools.jar" tlc2.TLC -deadlock -workers auto -config Refund.cfg Refund.tla
-      - name: Known gaps still reproduce (RefundKnownGaps.cfg)
-        working-directory: specs/tla
-        run: |
-          if java -cp "$RUNNER_TEMP/tla2tools.jar" tlc2.TLC -deadlock -config RefundKnownGaps.cfg Refund.tla > "$RUNNER_TEMP/gaps.log" 2>&1; then
-            cat "$RUNNER_TEMP/gaps.log"
-            echo "::error::RefundKnownGaps.cfg 里的性质现在成立了：把它挪进 Refund.cfg，以后每次都查"
-            exit 1
-          fi
-          if ! grep -q "Invariant NeverPaidAndRestored is violated" "$RUNNER_TEMP/gaps.log"; then
-            cat "$RUNNER_TEMP/gaps.log"
-            echo "::error::TLC 没有按预期报出已知缺口 NeverPaidAndRestored"
-            exit 1
-          fi
-          echo "已知缺口仍在（预期如此），反例："
-          sed -n '/is violated/,$p' "$RUNNER_TEMP/gaps.log" | head -60

@@ -60,18 +60,18 @@ final class RefundQueue
         }
     }
 
-    /** 待处理在前（越早申请越靠前），处理完的按时间倒序 */
+    /** 撤回待确认最前（用户的套餐一直停着，等支付商点一下），然后待处理（越早申请越靠前），处理完的按时间倒序 */
     public static function ordered(?Builder $query = null): Builder
     {
         return ($query ?? RefundRequest::query())
-            ->orderByRaw("CASE status WHEN 'pending' THEN 0 WHEN 'processing' THEN 1 ELSE 2 END")
+            ->orderByRaw("CASE status WHEN 'withdrawing' THEN 0 WHEN 'pending' THEN 1 WHEN 'processing' THEN 2 ELSE 3 END")
             // 没处理完的那组按 id 正序；处理完的那组这一项全是 NULL，落到下一项按 id 倒序（id 是无符号列，不能写 -id）
-            ->orderByRaw("CASE WHEN status IN ('pending','processing') THEN id END")
+            ->orderByRaw("CASE WHEN status IN ('pending','processing','withdrawing') THEN id END")
             ->orderByDesc('id');
     }
 
     /**
-     * 列表筛选。status：open（待处理 + 处理中）/ 某个具体状态 / 空（全部）；
+     * 列表筛选。status：open（待处理 + 处理中 + 撤回待确认）/ 某个具体状态 / 空（全部）；
      * keyword：退款单号、订单号、邮箱片段或用户 ID。
      */
     public static function filter(?string $status, ?string $keyword): Builder
@@ -153,6 +153,7 @@ final class RefundQueue
         $since = $now - 30 * 86400;
         $pending = RefundRequest::where('status', RefundRequest::STATUS_PENDING);
         $processing = RefundRequest::where('status', RefundRequest::STATUS_PROCESSING);
+        $withdrawing = RefundRequest::where('status', RefundRequest::STATUS_WITHDRAWING);
         $refunded = RefundRequest::where('status', RefundRequest::STATUS_REFUNDED)->where('resolved_at', '>=', $since);
         $oldest = RefundRequest::whereIn('status', RefundRequest::OPEN)->min('created_at');
         $requested = (int) RefundRequest::where('created_at', '>=', $since)->count();
@@ -163,6 +164,7 @@ final class RefundQueue
             'pending_amount' => (int) (clone $pending)->sum('amount_total'),
             'processing_count' => (int) (clone $processing)->count(),
             'processing_amount' => (int) (clone $processing)->sum('amount_total'),
+            'withdrawing_count' => (int) (clone $withdrawing)->count(),
             'oldest_open_at' => $oldest !== null ? (int) $oldest : null,
             'requested_30d' => $requested,
             'refunded_30d_count' => $refundedCount,

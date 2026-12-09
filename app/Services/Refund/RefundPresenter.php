@@ -28,7 +28,7 @@ final class RefundPresenter
             'id' => (int) $refund->id,
             'refund_no' => (string) $refund->refund_no,
             'trade_no' => (string) $refund->trade_no,
-            'status' => (string) $refund->status,
+            'status' => self::userStatus($refund),
             'amount_total' => (int) $refund->amount_total,
             'amount_cash' => (int) $refund->amount_cash,
             'amount_balance' => (int) $refund->amount_balance,
@@ -48,6 +48,19 @@ final class RefundPresenter
                 'download_expires_at' => $expires,
             ] : null,
         ];
+    }
+
+    /**
+     * 用户看到的状态。撤回待确认是商户和支付商之间的事，结果出来之前用户看到的还是撤回前那一步
+     * （待处理 / 处理中），前台不用认识这个状态。
+     */
+    private static function userStatus(RefundRequest $refund): string
+    {
+        if ($refund->status !== RefundRequest::STATUS_WITHDRAWING) {
+            return (string) $refund->status;
+        }
+        $from = ((array) ($refund->meta ?? []))['withdraw']['from'] ?? null;
+        return $from === RefundRequest::STATUS_PENDING ? RefundRequest::STATUS_PENDING : RefundRequest::STATUS_PROCESSING;
     }
 
     /**
@@ -119,6 +132,16 @@ final class RefundPresenter
             'handler_tg_id' => $refund->handler_tg_id ? (int) $refund->handler_tg_id : null,
             'reject_code' => $refund->reject_code,
             'reject_reason' => $refund->reject_reason,
+            // 已交给群的单在后台点了拒绝：from 是撤回前那一步，by / at 是谁、什么时候发起的；
+            // outcome 有值说明已经了结（rejected = 支付商确认没退过，refunded = 支付商其实已经退了）
+            'withdraw' => isset($meta['withdraw']) && is_array($meta['withdraw']) ? array_filter([
+                'from' => $meta['withdraw']['from'] ?? null,
+                'by' => $meta['withdraw']['by'] ?? null,
+                'at' => isset($meta['withdraw']['at']) ? (int) $meta['withdraw']['at'] : null,
+                'outcome' => $meta['withdraw']['outcome'] ?? null,
+                'confirmed_by' => $meta['withdraw']['confirmed_by'] ?? null,
+                'confirmed_at' => isset($meta['withdraw']['confirmed_at']) ? (int) $meta['withdraw']['confirmed_at'] : null,
+            ], fn ($v) => $v !== null) : null,
             'gateway_refund_no' => $refund->gateway_refund_no,
             // 这笔付款在网关核验里的结论：退款前先看一眼，异常的不要退
             'payment_check' => $verification ? [
@@ -170,7 +193,8 @@ final class RefundPresenter
             if (!$handedOver) {
                 continue;
             }
-            $staff = in_array($action, ['claimed', 'released', 'refunded'], true);
+            // withdraw_requested 是商户在后台发起的撤回：只说「商户要撤回」，不带后台账号
+            $staff = in_array($action, ['claimed', 'released', 'refunded', 'withdraw_confirmed'], true);
             $timeline[] = array_filter([
                 'at' => (int) ($entry['at'] ?? 0),
                 'action' => $action,

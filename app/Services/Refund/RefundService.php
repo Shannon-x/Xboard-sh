@@ -30,12 +30,17 @@ use Illuminate\Support\Facades\Log;
  *   释放   pending      认领人放弃，交给别人（撤销通道不会重新打开）
  *   完成   refunded     只能在撤销通道关闭之后：订单改为已取消、余额抵扣部分退回余额、佣金作废或扣回；
  *                       套餐变更单折抵掉的旧订单改回已完成
- *   拒绝   rejected     账户照 freeze_snapshot 恢复
+ *   拒绝   rejected     账户照 freeze_snapshot 恢复。只限还没交给群的单（冷静期里的、纯余额支付的）
+ *   撤回   withdrawing  已经交给群的单在后台点拒绝：套餐仍冻结，群里的卡片改成「先别退」
+ *   确认撤回 rejected   支付商在群里点「没退，确认撤回」，这时才算拒绝、照 freeze_snapshot 恢复；
+ *                       支付商其实已经退了的点「已退款」，走完成
  *   撤销   cancelled    用户自己撤销（只能在冷静期内、且还没被认领），账户照 freeze_snapshot 恢复
  *   撤回拒绝 pending    管理员纠正误拒：账户重新冻结，退款单回到拒绝前所在的那一步
  *
  * 「撤销」和「退款」互斥是这里最要紧的一条：支付商看到订单号就可能去退款，所以订单号只在撤销通道
  * 关闭之后才给出去，「确认已退款」也只在关闭之后才接受。否则钱退了、用户撤销又把套餐拿回去，是纯损失。
+ * 「拒绝」和「退款」同理：单子交给群以后支付商随时可能照卡片退钱，后台不知道，所以拒绝要支付商确认没退过。
+ * 这几条由 specs/tla/Refund.tla 穷举检查，改状态迁移先改那里。
  *
  * 加锁顺序固定为：退款单 → 用户 → 订单 → 邀请人，与 OrderService::open（用户 → 订单）一致。
  *
@@ -157,7 +162,7 @@ final class RefundService
                 throw new RefundException('not_found', '退款单不存在');
             }
             if ($locked->status !== RefundRequest::STATUS_PENDING) {
-                throw RefundException::conflict($locked->status === RefundRequest::STATUS_PROCESSING
+                throw RefundException::conflict(in_array($locked->status, [RefundRequest::STATUS_PROCESSING, RefundRequest::STATUS_WITHDRAWING], true)
                     ? '工作人员已经开始处理这笔退款，不能撤销了'
                     : '这笔退款已经处理完了');
             }
@@ -236,6 +241,8 @@ final class RefundService
             if (!$locked->isLocked()) {
                 throw new RefundException('claim_first', '用户现在还可以撤销这笔申请。请先认领（认领后用户就不能撤销了）再去退款，这笔钱才不会白退');
             }
+            // 撤回待确认的单也能确认已退款：支付商在商户撤回之前就已经照卡片退了
+            $wasWithdrawing = $locked->status === RefundRequest::STATUS_WITHDRAWING;
             $user = User::lockForUpdate()->find($locked->user_id);
             $order = Order::lockForUpdate()->find($locked->order_id);
             $meta = (array) ($locked->meta ?? []);
@@ -294,6 +301,12 @@ final class RefundService
                 }
             }
 
+            if ($wasWithdrawing) {
+                // 撤回没成：拒绝理由作废，免得订单页、邮件把它当成拒绝原因
+                $meta['withdraw'] = array_merge((array) ($meta['withdraw'] ?? []), ['outcome' => 'refunded', 'reject_reason' => $locked->reject_reason]);
+                $locked->reject_code = null;
+                $locked->reject_reason = null;
+            }
             $locked->status = RefundRequest::STATUS_REFUNDED;
             $locked->resolved_at = time();
             $this->setHandler($locked, $operator);
@@ -315,6 +328,12 @@ final class RefundService
 
     /**
      * 拒绝：账户恢复到申请前。$code 是 RefundRequest::REJECT_CODES 的键；custom 时 $text 必填。
+     *
+     * 已经交给群的单在这里不能直接拒绝：支付商可能已经照卡片退了钱（还没点「已退款」，或者卡片还没同步成
+     * 「不用退款」），群外的转账这边拦不住，直接恢复套餐就是钱退了、套餐也回来了。这种单只发起撤回：
+     * 状态改成撤回待确认（套餐仍冻结，拒绝理由先记下），群里的卡片改成「先别退」，等支付商点
+     * 「没退，确认撤回」（confirmWithdraw）才算拒绝；支付商已经退了的点「已退款」（complete）。
+     * 调用方看返回的 status 区分是拒绝了还是在等确认。
      */
     public function reject(RefundRequest $refund, RefundOperator $operator, string $code, ?string $text = null): RefundRequest
     {
@@ -329,22 +348,74 @@ final class RefundService
 
         $refund = DB::transaction(function () use ($refund, $operator, $code, $reasonText) {
             $locked = $this->lock($refund);
-            if (!$locked->isOpen()) {
+            if (!$locked->isOpen() || $locked->status === RefundRequest::STATUS_WITHDRAWING) {
                 throw RefundException::conflict($this->describeState($locked));
+            }
+            $locked->reject_code = $code;
+            $locked->reject_reason = $reasonText;
+            if ($locked->visibleToGroup()) {
+                // 处理人不动（认领过的仍是认领人）：卡片会下发给机器人，后台账号不该跟着进群；发起人记在 meta 里
+                $meta = (array) ($locked->meta ?? []);
+                $meta['withdraw'] = ['from' => $locked->status, 'by' => $operator->name, 'at' => time()];
+                $locked->meta = $meta;
+                $locked->status = RefundRequest::STATUS_WITHDRAWING;
+                // 催办从现在算：撤回期间用户的套餐一直停着，支付商不点就隔 remind_hours 在群里提醒
+                $locked->reminded_at = time();
+                $locked->remind_count = 0;
+                $locked->log('withdraw_requested', $operator->name, $reasonText);
+                $locked->touchCard();
+                $locked->save();
+                return $locked;
             }
             $this->unfreeze($locked);
             $locked->status = RefundRequest::STATUS_REJECTED;
             $locked->resolved_at = time();
             $this->setHandler($locked, $operator);
-            $locked->reject_code = $code;
-            $locked->reject_reason = $reasonText;
             $locked->log('rejected', $operator->name, $reasonText);
             $locked->touchCard();
             $locked->save();
             return $locked;
         });
 
+        if ($refund->status === RefundRequest::STATUS_WITHDRAWING) {
+            Log::info('[refund] 已交给群的退款单发起撤回，等支付商确认没退过', ['refund_no' => $refund->refund_no, 'trade_no' => $refund->trade_no, 'operator' => $operator->name, 'code' => $code]);
+            return $refund;
+        }
         Log::info('[refund] 退款被拒绝', ['refund_no' => $refund->refund_no, 'trade_no' => $refund->trade_no, 'operator' => $operator->name, 'code' => $code]);
+        SendBillingMailJob::dispatchRefund($refund, SendBillingMailJob::REFUND_REJECTED);
+        return $refund;
+    }
+
+    /**
+     * 确认撤回：支付商在群里点「没退，确认撤回」，后台发起的拒绝这时才生效，账户恢复到申请前、给用户发拒绝邮件。
+     * 只有撤回待确认的单能点（按钮也只在已经改成「先别退」的卡片上）；拒绝理由和处理人是后台发起撤回时记下的。
+     * 只从机器人进来：后台自己点等于没问支付商。
+     */
+    public function confirmWithdraw(RefundRequest $refund, RefundOperator $operator): RefundRequest
+    {
+        $refund = DB::transaction(function () use ($refund, $operator) {
+            $locked = $this->lock($refund);
+            if ($locked->status !== RefundRequest::STATUS_WITHDRAWING) {
+                throw RefundException::conflict($this->describeState($locked));
+            }
+            $this->unfreeze($locked);
+            $now = time();
+            $meta = (array) ($locked->meta ?? []);
+            $meta['withdraw'] = array_merge((array) ($meta['withdraw'] ?? []), [
+                'outcome' => 'rejected',
+                'confirmed_by' => $operator->name,
+                'confirmed_at' => $now,
+            ]);
+            $locked->meta = $meta;
+            $locked->status = RefundRequest::STATUS_REJECTED;
+            $locked->resolved_at = $now;
+            $locked->log('withdraw_confirmed', $operator->name);
+            $locked->touchCard();
+            $locked->save();
+            return $locked;
+        });
+
+        Log::info('[refund] 支付商确认没退过，退款被拒绝', ['refund_no' => $refund->refund_no, 'trade_no' => $refund->trade_no, 'operator' => $operator->name, 'code' => $refund->reject_code]);
         SendBillingMailJob::dispatchRefund($refund, SendBillingMailJob::REFUND_REJECTED);
         return $refund;
     }
@@ -447,7 +518,8 @@ final class RefundService
             $previous = (string) $locked->reject_reason;
             $now = time();
             $meta['reopened_at'] = $now;
-            unset($meta['reissued_at']);
+            // 上一轮撤回的经过留在时间线里；meta 里的只描述眼下这一轮
+            unset($meta['reissued_at'], $meta['withdraw']);
             if ($locked->locked_at !== null) {
                 // 已经交给过群：保持锁定，交接时间从现在重新算（卡片上的等待时长、催办都按这个时间）
                 $locked->locked_at = $now;
@@ -600,8 +672,11 @@ final class RefundService
         return match ($refund->status) {
             RefundRequest::STATUS_PENDING => '这笔退款还没有人认领',
             RefundRequest::STATUS_PROCESSING => '这笔退款正由 ' . ($refund->handler_name ?: '其他人') . ' 处理',
+            RefundRequest::STATUS_WITHDRAWING => '商户正在撤回这笔退款，等支付商在群里确认没退过',
             RefundRequest::STATUS_REFUNDED => '这笔退款已由 ' . ($refund->handler_name ?: '其他人') . ' 完成',
-            RefundRequest::STATUS_REJECTED => '这笔退款已被 ' . ($refund->handler_name ?: '其他人') . ' 拒绝',
+            RefundRequest::STATUS_REJECTED => isset(((array) ($refund->meta ?? []))['withdraw']['confirmed_by'])
+                ? '这笔退款已撤回（支付商确认没退过）'
+                : '这笔退款已被 ' . ($refund->handler_name ?: '其他人') . ' 拒绝',
             default => '用户已撤销这笔退款申请',
         };
     }

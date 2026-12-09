@@ -1,0 +1,64 @@
+# access-lake 的配置。放到 /etc/access-lake/config.toml，chmod 600。
+# 说明见仓库的 docs/access-lake.md。
+
+# 必须和面板的时区（.env 里的 APP_TIMEZONE）一致：面板按这个时区给批次分日。
+timezone = "Asia/Shanghai"
+
+# 工作目录：下载的批次、排序用的临时文件、最近几天明细的本机副本、审计记录。
+# 满量时（每天约 6,000 万条）合并中的高峰约 12 GB，最近几天明细的本机副本约 9 GB，
+# 放在有 30 GB 空余的盘上。
+work_dir = "/var/lib/access-lake"
+
+# 每晚回头看几天。面板最多接受迟到 8 天的批次，所以默认 9。
+lookback_days = 9
+
+# 明细和带用户 ID 的汇总留多少天；不带用户 ID 的汇总留多少天。
+# Wasabi 对不满 90 天就删的对象照样收满 90 天的钱，明细设得比 90 短省不下存储费。
+retention_days = 90
+rollup_retention_days = 400
+
+# DuckDB 最多用多少内存和线程。超出内存时会用 work_dir 里的临时文件。
+memory_limit = "4GB"
+threads = 4
+
+# 同时下载多少个批次。
+transfers = 16
+
+# 站点到服务的对照表。不写就用工具自带的那份（仓库里的 tools/access-lake/services.csv）。
+# services_file = "/etc/access-lake/services.csv"
+
+# 查到个人的操作记在这里，默认是 <work_dir>/audit.log。
+# audit_log = "/var/lib/access-lake/audit.log"
+
+# 这台机器连不上 extensions.duckdb.org 时，指一个事先下载好的 httpfs 扩展文件。
+# httpfs_extension = "/opt/access-lake/httpfs.duckdb_extension"
+
+# 归档：Parquet 明细、清单和汇总放在这里。这个工具只往里加，不改已有的对象。
+[archive]
+endpoint = "https://s3.ap-northeast-1.wasabisys.com"
+region = "ap-northeast-1"
+bucket = "你的桶名"
+prefix = "access-lake"
+access_key = ""
+secret_key = ""
+# path_style = true
+
+# 来源：面板存原始批次的地方，这个工具只读不改。
+# 和归档在同一个桶时只写 prefix（面板后台「访问记录」里填的那个前缀），其它设置沿用 [archive]。
+[source]
+prefix = "access-logs"
+
+# 来源在另一个桶或另一家存储时，把 endpoint、region、bucket、access_key、secret_key 写全：
+# [source]
+# endpoint = "https://<账号>.r2.cloudflarestorage.com"
+# region = "auto"
+# bucket = "另一个桶"
+# prefix = "access-logs"
+# access_key = ""
+# secret_key = ""
+
+# 两边也都可以是本机目录（测试，或者批次本来就存在本机时）：
+# [source]
+# path = "/data/access-logs"
+# [archive]
+# path = "/data/access-lake"

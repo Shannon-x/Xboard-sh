@@ -34,3 +34,4 @@ storage/laravels-timer-process.pid
 
 /mail-relay
 /storage/mail-spool/*
+/tools/access-lake

@@ -1,0 +1,96 @@
+name: access-lake
+
+# tools/access-lake（Rust）：检查、测试，并打一个能直接装到服务器上的包。
+# 只在这个目录有改动时才跑，不影响面板自己的流程。
+
+on:
+  pull_request:
+    paths:
+      - 'tools/access-lake/**'
+      - '.github/workflows/access-lake.yml'
+  push:
+    branches: [master, dev]
+    paths:
+      - 'tools/access-lake/**'
+      - '.github/workflows/access-lake.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: access-lake-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # 构建时下载 DuckDB 官方发布的 libduckdb.so 并动态链接，不从源码编 DuckDB。
+  DUCKDB_DOWNLOAD_LIB: '1'
+  # duckdb v2.0.1 的 duckdb-shared-libs-linux-amd64.tar.gz 里的 libduckdb.so。
+  LIBDUCKDB_SHA256: 8c21ed8e6016bda56658332f00cc3c36c9fe37950a18ce5fd25d963d848e2b8b
+
+jobs:
+  build:
+    # 在旧一点的系统上编，出来的程序在 Ubuntu 22.04 及更新的系统上都能跑。
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: tools/access-lake
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            tools/access-lake/target
+          key: access-lake-${{ runner.os }}-${{ hashFiles('tools/access-lake/Cargo.lock') }}
+          restore-keys: access-lake-${{ runner.os }}-
+
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+
+      # 来源和归档都在 S3 上的那条路要一个 S3 兼容的服务才能测，这里起一个本地的。
+      - name: Local S3 for tests
+        run: |
+          pipx install 'moto[server]'
+          nohup moto_server -H 127.0.0.1 -p 5555 > /tmp/moto.log 2>&1 &
+          for _ in $(seq 1 30); do
+            curl -sf http://127.0.0.1:5555/moto-api/ > /dev/null && break
+            sleep 1
+          done
+          AWS_ACCESS_KEY_ID=testkey AWS_SECRET_ACCESS_KEY=testsecret AWS_DEFAULT_REGION=us-east-1 \
+            aws --endpoint-url http://127.0.0.1:5555 s3 mb s3://access-lake-test
+
+      - run: cargo test --locked
+        env:
+          ACCESS_LAKE_TEST_S3_ENDPOINT: http://127.0.0.1:5555
+          ACCESS_LAKE_TEST_S3_BUCKET: access-lake-test
+
+      - name: Package
+        run: |
+          cargo build --locked --release
+          dist="$RUNNER_TEMP/access-lake"
+          mkdir -p "$dist/systemd"
+          cp target/release/access-lake "$dist/"
+          cp "$(find target/release/build -name libduckdb.so | head -n 1)" "$dist/"
+          # 包里带的是 DuckDB 官方发布的库，核对一下确实是那一个（升级 DuckDB 时要一起改）。
+          echo "$LIBDUCKDB_SHA256  $dist/libduckdb.so" | sha256sum --check
+          cp install.sh config.example.toml services.csv "$dist/"
+          cp systemd/access-lake.service systemd/access-lake.timer "$dist/systemd/"
+          # 两个文件放在一起就能跑。
+          "$dist/access-lake" --version
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/access-lake-linux-amd64.tar.gz" access-lake
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: access-lake-linux-amd64
+          path: ${{ runner.temp }}/access-lake-linux-amd64.tar.gz
+          if-no-files-found: error
+          retention-days: 30

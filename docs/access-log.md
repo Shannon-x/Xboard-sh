@@ -67,3 +67,7 @@ user_id  started_at  seconds  tcp|udp  host  port  outbound|-  source_ip  up  do
 ## 节点侧上限
 
 全进程排队 16,384 条、缓冲 16 MiB、单批 8 MiB、落盘目录 1 GiB（满了删最旧的批）。队列满时丢弃新记录并在批次头里计数（`dropped`），不会阻塞转发。
+
+## 全站的整合分析
+
+这里的查询是按人、按天找明细的。要看全站的流量去向、各出站和节点的连接质量、用户和来源网段的排行，用独立的小工具 `tools/access-lake`：它每晚把批次合成 Parquet 存进归档桶，按需用 DuckDB 查，不改面板和节点。见 [access-lake.md](access-lake.md)。

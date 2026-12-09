@@ -1,0 +1,213 @@
+pattern,service,category
+# 站点（按最后两三段归并后的域名）或 IPv4 网段到服务的对照表，供「服务排行」用。
+# 这是一份粗略的起步清单：对不上的站点会归到「(未归类)」，按自己的情况增删。
+# 改完以后只影响之后合并的日期；要让以前的日期也按新表算，跑 access-lake rollup。
+youtube.com,YouTube,视频
+googlevideo.com,YouTube,视频
+ytimg.com,YouTube,视频
+youtu.be,YouTube,视频
+ggpht.com,YouTube,视频
+netflix.com,Netflix,视频
+nflxvideo.net,Netflix,视频
+nflximg.net,Netflix,视频
+nflxso.net,Netflix,视频
+nflxext.com,Netflix,视频
+disneyplus.com,Disney+,视频
+bamgrid.com,Disney+,视频
+dssott.com,Disney+,视频
+disney-plus.net,Disney+,视频
+primevideo.com,Prime Video,视频
+aiv-cdn.net,Prime Video,视频
+aiv-delivery.net,Prime Video,视频
+hbomax.com,Max,视频
+max.com,Max,视频
+hulu.com,Hulu,视频
+hulustream.com,Hulu,视频
+twitch.tv,Twitch,视频
+ttvnw.net,Twitch,视频
+jtvnw.net,Twitch,视频
+tiktok.com,TikTok,视频
+tiktokv.com,TikTok,视频
+tiktokcdn.com,TikTok,视频
+tiktokcdn-us.com,TikTok,视频
+byteoversea.com,TikTok,视频
+ibytedtos.com,TikTok,视频
+muscdn.com,TikTok,视频
+bilibili.com,哔哩哔哩,视频
+bilivideo.com,哔哩哔哩,视频
+hdslb.com,哔哩哔哩,视频
+spotify.com,Spotify,音乐
+scdn.co,Spotify,音乐
+spotifycdn.com,Spotify,音乐
+google.com,Google,搜索与门户
+googleapis.com,Google,搜索与门户
+gstatic.com,Google,搜索与门户
+googleusercontent.com,Google,搜索与门户
+google.com.hk,Google,搜索与门户
+gvt1.com,Google,搜索与门户
+gvt2.com,Google,搜索与门户
+1e100.net,Google,搜索与门户
+doubleclick.net,Google 广告,广告与统计
+googlesyndication.com,Google 广告,广告与统计
+googleadservices.com,Google 广告,广告与统计
+google-analytics.com,Google 广告,广告与统计
+googletagmanager.com,Google 广告,广告与统计
+bing.com,Microsoft,搜索与门户
+wikipedia.org,维基百科,搜索与门户
+wikimedia.org,维基百科,搜索与门户
+facebook.com,Facebook,社交
+fbcdn.net,Facebook,社交
+fb.com,Facebook,社交
+facebook.net,Facebook,社交
+instagram.com,Instagram,社交
+cdninstagram.com,Instagram,社交
+threads.net,Instagram,社交
+twitter.com,X,社交
+x.com,X,社交
+twimg.com,X,社交
+t.co,X,社交
+reddit.com,Reddit,社交
+redd.it,Reddit,社交
+redditmedia.com,Reddit,社交
+redditstatic.com,Reddit,社交
+pinterest.com,Pinterest,社交
+pinimg.com,Pinterest,社交
+linkedin.com,LinkedIn,社交
+licdn.com,LinkedIn,社交
+telegram.org,Telegram,通讯
+t.me,Telegram,通讯
+telegram.me,Telegram,通讯
+telesco.pe,Telegram,通讯
+91.108.4.0/22,Telegram,通讯
+91.108.8.0/22,Telegram,通讯
+91.108.12.0/22,Telegram,通讯
+91.108.16.0/22,Telegram,通讯
+91.108.20.0/22,Telegram,通讯
+91.108.56.0/22,Telegram,通讯
+91.105.192.0/23,Telegram,通讯
+149.154.160.0/20,Telegram,通讯
+185.76.151.0/24,Telegram,通讯
+whatsapp.com,WhatsApp,通讯
+whatsapp.net,WhatsApp,通讯
+signal.org,Signal,通讯
+discord.com,Discord,通讯
+discordapp.com,Discord,通讯
+discordapp.net,Discord,通讯
+discord.gg,Discord,通讯
+discord.media,Discord,通讯
+line.me,LINE,通讯
+line-apps.com,LINE,通讯
+line-scdn.net,LINE,通讯
+naver.jp,LINE,通讯
+zoom.us,Zoom,通讯
+slack.com,Slack,通讯
+slack-edge.com,Slack,通讯
+openai.com,ChatGPT,AI
+chatgpt.com,ChatGPT,AI
+oaistatic.com,ChatGPT,AI
+oaiusercontent.com,ChatGPT,AI
+anthropic.com,Claude,AI
+claude.ai,Claude,AI
+claude.com,Claude,AI
+perplexity.ai,Perplexity,AI
+x.ai,Grok,AI
+grok.com,Grok,AI
+midjourney.com,Midjourney,AI
+huggingface.co,Hugging Face,AI
+github.com,GitHub,开发
+githubusercontent.com,GitHub,开发
+githubassets.com,GitHub,开发
+github.io,GitHub,开发
+ghcr.io,GitHub,开发
+gitlab.com,GitLab,开发
+docker.com,Docker,开发
+docker.io,Docker,开发
+npmjs.org,npm,开发
+npmjs.com,npm,开发
+pypi.org,PyPI,开发
+pythonhosted.org,PyPI,开发
+stackoverflow.com,Stack Overflow,开发
+apple.com,Apple,系统与应用商店
+icloud.com,Apple,系统与应用商店
+icloud-content.com,Apple,系统与应用商店
+mzstatic.com,Apple,系统与应用商店
+aaplimg.com,Apple,系统与应用商店
+cdn-apple.com,Apple,系统与应用商店
+apple-dns.net,Apple,系统与应用商店
+microsoft.com,Microsoft,系统与应用商店
+live.com,Microsoft,系统与应用商店
+office.com,Microsoft,系统与应用商店
+office.net,Microsoft,系统与应用商店
+office365.com,Microsoft,系统与应用商店
+windowsupdate.com,Microsoft,系统与应用商店
+windows.net,Microsoft,系统与应用商店
+windows.com,Microsoft,系统与应用商店
+msn.com,Microsoft,系统与应用商店
+skype.com,Microsoft,系统与应用商店
+outlook.com,Microsoft,系统与应用商店
+sharepoint.com,Microsoft,系统与应用商店
+android.com,Google,系统与应用商店
+steampowered.com,Steam,游戏
+steamcontent.com,Steam,游戏
+steamstatic.com,Steam,游戏
+steamcommunity.com,Steam,游戏
+steamserver.net,Steam,游戏
+epicgames.com,Epic Games,游戏
+unrealengine.com,Epic Games,游戏
+playstation.com,PlayStation,游戏
+playstation.net,PlayStation,游戏
+nintendo.net,Nintendo,游戏
+nintendo.com,Nintendo,游戏
+xboxlive.com,Xbox,游戏
+riotgames.com,Riot Games,游戏
+battle.net,暴雪,游戏
+blizzard.com,暴雪,游戏
+roblox.com,Roblox,游戏
+rbxcdn.com,Roblox,游戏
+amazon.com,Amazon,购物
+amazon.co.jp,Amazon,购物
+media-amazon.com,Amazon,购物
+ssl-images-amazon.com,Amazon,购物
+ebay.com,eBay,购物
+paypal.com,PayPal,支付
+stripe.com,Stripe,支付
+amazonaws.com,AWS,云与 CDN
+cloudfront.net,AWS,云与 CDN
+cloudflare.com,Cloudflare,云与 CDN
+cloudflare-dns.com,Cloudflare,云与 CDN
+cloudflare.net,Cloudflare,云与 CDN
+cloudflarestorage.com,Cloudflare,云与 CDN
+workers.dev,Cloudflare,云与 CDN
+pages.dev,Cloudflare,云与 CDN
+akamaized.net,Akamai,云与 CDN
+akamai.net,Akamai,云与 CDN
+akamaihd.net,Akamai,云与 CDN
+akamaiedge.net,Akamai,云与 CDN
+edgekey.net,Akamai,云与 CDN
+fastly.net,Fastly,云与 CDN
+fastlylb.net,Fastly,云与 CDN
+azureedge.net,Azure,云与 CDN
+azure.com,Azure,云与 CDN
+jsdelivr.net,jsDelivr,云与 CDN
+unpkg.com,unpkg,云与 CDN
+dropbox.com,Dropbox,网盘
+dropboxusercontent.com,Dropbox,网盘
+mega.nz,MEGA,网盘
+mega.co.nz,MEGA,网盘
+onedrive.com,OneDrive,网盘
+speedtest.net,Speedtest,测速
+ooklaserver.net,Speedtest,测速
+fast.com,Fast.com,测速
+pornhub.com,Pornhub,成人
+phncdn.com,Pornhub,成人
+xvideos.com,XVideos,成人
+xvideos-cdn.com,XVideos,成人
+xnxx.com,XNXX,成人
+xnxx-cdn.com,XNXX,成人
+xhamster.com,xHamster,成人
+xhcdn.com,xHamster,成人
+onlyfans.com,OnlyFans,成人
+binance.com,Binance,加密货币
+okx.com,OKX,加密货币
+bybit.com,Bybit,加密货币
+coinbase.com,Coinbase,加密货币

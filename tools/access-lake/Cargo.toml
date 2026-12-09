@@ -1,0 +1,43 @@
+[package]
+name = "access-lake"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+description = "把面板收到的访问记录批次每天合成 Parquet，用 DuckDB 按需分析"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "access-lake"
+path = "src/main.rs"
+
+[features]
+# 默认动态链接官方发布的 libduckdb.so（构建时设 DUCKDB_DOWNLOAD_LIB=1 自动下载，
+# 或用 DUCKDB_LIB_DIR 指到已解压的目录）。bundled 是把 DuckDB 源码编进二进制。
+default = []
+bundled = ["duckdb/bundled", "duckdb/parquet", "duckdb/bundled-icu"]
+
+[dependencies]
+anyhow = "1"
+bytes = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+chrono-tz = "0.10"
+clap = { version = "4", features = ["derive"] }
+duckdb = "1.20001.0"
+flate2 = "1"
+futures = "0.3"
+object_store = { version = "0.14", features = ["aws"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "fs", "io-util", "macros"] }
+toml = "1"
+unicode-width = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true

@@ -1,0 +1,12 @@
+[Unit]
+Description=Run access-lake every night
+
+[Timer]
+# 03:40 按这台机器的本地时间。批次按面板时区分日，要等那边的一天过完再跑；
+# 机器时区和面板时区不一样时，把这里改成面板时区的凌晨，比如 OnCalendar=*-*-* 03:40:00 Asia/Shanghai
+OnCalendar=*-*-* 03:40:00
+RandomizedDelaySec=600
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -133,7 +133,9 @@ ConfirmWithdraw ==
     /\ frozen' = FALSE
     /\ UNCHANGED <<cash, coolOver, locked, shownOpen, shownHold, paid>>
 
-\* RefundService::reopen —— 撤回拒绝，只在后台；重新冻结，locked 和冷静期原样
+\* RefundService::reopen —— 撤回拒绝，只在后台；重新冻结，locked 和冷静期原样。
+\* 以「收款码无效」拒绝后用户可就同一张订单重新申请，那是另一张退款单，从 Init 重新开始；
+\* 之后旧的这张不能再撤回拒绝（代码里多一道前置条件，只会减少这里的行为），所以同一张订单不会同时有两张没了结的单
 Reopen ==
     /\ status = "rejected"
     /\ status' = "pending"

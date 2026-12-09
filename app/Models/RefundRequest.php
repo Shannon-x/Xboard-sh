@@ -104,8 +104,25 @@ class RefundRequest extends Model
         'abuse' => '账户存在异常使用，不符合退款条件',
         'duplicate' => '重复申请',
         'not_eligible' => '订单不符合退款条件',
+        self::REJECT_QR_INVALID => '您上传的不是收款码（比如付款记录或账单截图），支付渠道没法按它给您转账',
         'custom' => '',
     ];
+
+    /**
+     * 收款码无效：用户传的不是收款码（多是付款记录、账单截图），支付商没法转账。
+     * 用它拒绝的单不算「拒绝过」：用户可以在订单页重新申请、重新上传，
+     * 但仍要在原来的时间窗内（付款后 48 小时，见 resubmitUntil），不另外放宽。
+     */
+    public const REJECT_QR_INVALID = 'qr_invalid';
+
+    /** 拒绝后允许用户就同一张订单重新申请的理由 */
+    public const RESUBMIT_CODES = [self::REJECT_QR_INVALID];
+
+    /** 后台拒绝时可以改写预设文案的理由（custom 本来就是自己写）：收款码无效时常要说清楚传的是什么图 */
+    public const EDITABLE_REJECT_CODES = [self::REJECT_QR_INVALID];
+
+    /** 后台选项上的短名字；没列的直接用预设文案（本来就短） */
+    public const REJECT_LABELS = [self::REJECT_QR_INVALID => '收款码无效（传的不是收款码，用户可重新申请）'];
 
     protected $table = 'v2_refund_request';
     protected $dateFormat = 'U';
@@ -172,6 +189,24 @@ class RefundRequest extends Model
     public function isLocked(): bool
     {
         return $this->locked_at !== null || time() >= (int) $this->cancel_until;
+    }
+
+    /** 这张单被拒绝了、但拒绝理由允许用户就同一张订单重新申请（收款码无效） */
+    public function allowsResubmit(): bool
+    {
+        return $this->status === self::STATUS_REJECTED && in_array($this->reject_code, self::RESUBMIT_CODES, true);
+    }
+
+    /**
+     * 允许重新申请时，重新申请的截止时间：和第一次申请同一个时间窗（付款时间 + 时间窗），不因被拒绝而延长。
+     * 不允许重新申请的返回 null；返回的时间可能已经过了（那就不能再申请了）。
+     */
+    public function resubmitUntil(int $windowSeconds): ?int
+    {
+        if (!$this->allowsResubmit() || (int) $this->paid_at <= 0) {
+            return null;
+        }
+        return (int) $this->paid_at + $windowSeconds;
     }
 
     /** 用户现在还能不能自己撤销 */

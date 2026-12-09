@@ -34,7 +34,7 @@ class RefundQrStorageCommand extends Command
         if ($info['driver'] === RefundQrStorage::DRIVER_S3) {
             $this->info("存储：工单附件的 S3 桶 {$info['bucket']}（{$info['endpoint']}，前缀 {$info['prefix']}/）");
             if ($info['public']) {
-                $this->warn('注意：工单附件配了公开访问地址，这个桶对外可读。收款码的 key 是随机的、面板不给直链，但知道 key 就能看；建议关掉公开访问、附件改用后端中转');
+                $this->line('这个桶对外可读（工单附件配了公开访问地址）：收款码靠随机 key 防猜，面板不给直链，key 只存在数据库里');
             }
         } else {
             $this->warn('存储：数据库（工单附件没有用 S3，或 S3 的桶 / 密钥没填全，新收款码仍存进数据库）');

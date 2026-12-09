@@ -15,7 +15,7 @@ use RuntimeException;
  *
  * 工单附件用的是 S3 时，收款码进桶，库里（v2_refund_qr）只留对象 key；工单附件存本地（或 S3 没填全）时
  * 照旧把 base64 存在库里。读图一律经后端：后台详情拿 data URL，机器人拿原始字节，都不给桶的直链，
- * 所以不需要桶公开读；附件那边若配了公开访问地址（public_url），refund:qr-storage 会提示桶是公开的。
+ * 不需要桶公开读。附件桶是公开的也照样用（2026-12-09 定的）：key 随机猜不到、面板不给直链，key 只在数据库里。
  *
  * 工单附件的清理（ticket:clean-attachments）按库里的附件记录删，不会扫桶，碰不到收款码。
  * S3 调用复用工单附件的 SigV4 客户端（S3AttachmentStorage），不另外引 SDK。

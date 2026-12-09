@@ -40,9 +40,11 @@ class SurgePolicyGroups
     /**
      * 自动组排除的个别节点（照抄 Clash 模板的排除项）：
      * seednet 3x/6x 路由特殊、vpngate 出口的日本 NTT/sony/softbank 不稳、尼日利亚和 AT&T 无限流量 vless 是特殊落地；
-     * 美国备用(动态)家宽三 出口大多时候不在美国，测速又显得特别快，会被自动组选中（2026-12-06）。
+     * 美国备用(动态)家宽三 出口大多时候不在美国，测速又显得特别快，会被自动组选中（2026-12-06）；
+     * biglobe 动态家宽、HiNet-02（1.5x 和 HY2）、HiNet-03 1.5x、AT&T-02 1.5x 落地线路丢包严重，延迟低却常卡（2026-12-09）。
      */
-    private const AUTO_SKIP = '/(^中转[|]尼日利亚家宽🇳🇬$|^美国AT&T家宽无限流量🇺🇸vless$|^【[0-9.]+x】(中转|透传专线)[|]台湾seednet|日本(NTT|sony|softbank)家宽(🇯🇵)?$|[|]美国备用(动态)?家宽三(🇺🇸)?$)/iu';
+    private const AUTO_SKIP = '/(^中转[|]尼日利亚家宽🇳🇬$|^美国AT&T家宽无限流量🇺🇸vless$|^【[0-9.]+x】(中转|透传专线)[|]台湾seednet|日本(NTT|sony|softbank)家宽(🇯🇵)?$|[|]美国备用(动态)?家宽三(🇺🇸)?$'
+        . '|[|](日本biglobe动态家宽🇯🇵|台湾HiNet家宽-02🇹🇼)([|]优秀)?$|^【1[.]5x】中转[|](台湾HiNet家宽-03🇹🇼|美国AT&T家宽-02套餐🇺🇸)([|]优秀)?$)/iu';
     /** 日本组整组不放的节点（Clash 模板同口径） */
     private const JP_SKIP = '/(^【[0-9.]+x】(中转|透传专线)[|]日本(NTT|sony|softbank)家宽(🇯🇵)?$|^(【1x】)?cf加速[|]日本(动态|KDDI|softbank)家宽🇯🇵$)/iu';
     /** 能解锁流媒体的线路（Clash 模板「🎬 解锁节点」同口径） */
@@ -53,7 +55,7 @@ class SurgePolicyGroups
 
     /**
      * 地区：[select 组名, 自动组名, 匹配, 自动组是否排除 cf 加速]
-     * 韩国几乎只有 cf 加速和 3x，Clash 模板的韩国自动组也不排除 cf，这里保持一致。
+     * 韩国的 cf 加速节点丢包严重，2026-12-09 起韩国自动组也排除 cf（Clash 模板同口径），韩国节点组里仍可手选。
      */
     private const REGIONS = [
         ['🇭🇰 香港节点', '🇭🇰 香港自动', '/(香港|HK|🇭🇰)/iu', true],
@@ -61,7 +63,7 @@ class SurgePolicyGroups
         ['🇯🇵 日本节点', '🇯🇵 日本自动', '/(日本|🇯🇵)/iu', true],
         ['🇺🇸 美国节点', '🇺🇸 美国自动', '/(美国|🇺🇸|frontier)/iu', true],
         ['🇸🇬 新加坡节点', '🇸🇬 新加坡自动', '/(新加坡|狮城|🇸🇬)/iu', true],
-        ['🇰🇷 韩国节点', '🇰🇷 韩国自动', '/(韩国|🇰🇷)/iu', false],
+        ['🇰🇷 韩国节点', '🇰🇷 韩国自动', '/(韩国|🇰🇷)/iu', true],
     ];
     private const OTHER_REGION = '🌍 其他地区';
 
@@ -235,9 +237,9 @@ class SurgePolicyGroups
             $regions(['🇭🇰 香港节点', '🇹🇼 台湾节点', '🇯🇵 日本节点', '🇺🇸 美国节点', '🇸🇬 新加坡节点', '🇰🇷 韩国节点', self::OTHER_REGION])
         )];
 
-        // 流媒体：默认「🎬 解锁节点」（能解锁的线路里自动选，不含 cf/高倍率），与 Clash 模板同口径
+        // 流媒体：默认「🎬 解锁节点」（能解锁的线路里自动选，不含 cf/高倍率/AUTO_SKIP），与 Clash 模板同口径
         $unlock = array_values(array_filter($usable, fn($n) => preg_match(self::UNLOCK_MATCH, $n)
-            && !preg_match(self::CF, $n) && !preg_match(self::HEAVY, $n)));
+            && !preg_match(self::CF, $n) && !preg_match(self::HEAVY, $n) && !preg_match(self::AUTO_SKIP, $n)));
         if ($unlock) {
             $groups[self::UNLOCK] = $this->autoGroup($unlock);
         }

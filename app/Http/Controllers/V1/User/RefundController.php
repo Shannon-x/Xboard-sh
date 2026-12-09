@@ -19,6 +19,7 @@ use Illuminate\Http\Request;
  *
  * 申请成功那一刻套餐就停用（账户恢复到这张订单开通前），前端在确认框里必须把这一点说清楚。
  * 有钱要原路退回时必须上传支付宝 / 微信收款码（check 返回的 qr_required），图会随卡片发给支付商。
+ * 图里认不出二维码的（付款记录、账单截图）直接拒收，reason = qr_no_code。
  * 撤销只在冷静期内有效（policy.cancel_minutes；退款单的 can_cancel / cancel_until）：过了就交给支付渠道，不能撤销。
  */
 class RefundController extends Controller
@@ -45,6 +46,7 @@ class RefundController extends Controller
         'cancel_locked' => '这笔退款已经提交给支付渠道处理，不能撤销了',
         'qr_required' => '请上传您的支付宝或微信收款码',
         'qr_invalid' => '收款码图片无法识别，请换一张清晰的截图',
+        'qr_no_code' => RefundQrImage::NO_CODE_MESSAGE,
         'qr_upload_failed' => '收款码暂时没能保存，请稍后再试',
     ];
 
@@ -94,8 +96,8 @@ class RefundController extends Controller
             return $this->fail([400, __('Order does not exist')]);
         }
         try {
-            // 解码、重新编码图片在事务外做，不占着订单和用户的行锁
-            $qr = RefundQrImage::fromInput($request->input('qr_code'));
+            // 解码、找二维码、重新编码图片在事务外做，不占着订单和用户的行锁
+            $qr = RefundQrImage::fromInput($request->input('qr_code'), requireCode: RefundSettings::fromSettings()->qrScan);
             $refund = (new RefundService())->request($user, $order, $request->input('reason'), $request->input('reason_text'), $qr);
         } catch (RefundException $e) {
             return $this->refused($e);

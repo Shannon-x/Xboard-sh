@@ -8,6 +8,9 @@ namespace App\Services\Refund;
  * 重新编码而不是原样存：去掉 EXIF（手机照片里有定位）、把带透明的 PNG 铺上白底（Telegram 会把透明处显示成黑色，
  * 黑底上的二维码扫不出来）、长边压到 MAX_SIDE 以内，也顺带挡掉夹带别的内容的「图片」。
  * 前端上传前已经压缩过（中间件对请求体有 1 MB 的上限），这里按没压缩过的最坏情况兜底。
+ *
+ * 用户申请时（$requireCode）还要在图里认得出二维码（RefundQrScanner）：不少人把付款记录、账单截图当成
+ * 「收款码」传上来，支付商拿着没法转账，所以认不出就当场拒收（qr_no_code），让用户换一张。
  */
 final class RefundQrImage
 {
@@ -20,6 +23,7 @@ final class RefundQrImage
     /** 解码时的像素上限（GD 每像素约 4 字节，16M 像素约 64 MB 内存） */
     private const MAX_PIXELS = 4096 * 4096;
     private const TYPES = [IMAGETYPE_PNG, IMAGETYPE_JPEG, IMAGETYPE_WEBP];
+    public const NO_CODE_MESSAGE = '图片里没有找到二维码。请上传支付宝或微信的收款二维码截图，不是付款记录或账单截图';
 
     private function __construct(
         public readonly string $bytes,
@@ -31,9 +35,10 @@ final class RefundQrImage
 
     /**
      * @param string|null $input data URL（data:image/png;base64,…）或裸 base64；空则返回 null
-     * @throws RefundException qr_invalid
+     * @param bool $requireCode 图里必须认得出二维码（用户申请退款时）
+     * @throws RefundException qr_invalid / qr_no_code
      */
-    public static function fromInput(?string $input): ?self
+    public static function fromInput(?string $input, bool $requireCode = false): ?self
     {
         $input = trim((string) $input);
         if ($input === '') {
@@ -52,11 +57,11 @@ final class RefundQrImage
         if ($raw === false || $raw === '') {
             throw self::invalid();
         }
-        return self::fromBinary($raw);
+        return self::fromBinary($raw, $requireCode);
     }
 
-    /** @throws RefundException qr_invalid */
-    public static function fromBinary(string $raw): self
+    /** @throws RefundException qr_invalid / qr_no_code */
+    public static function fromBinary(string $raw, bool $requireCode = false): self
     {
         if (strlen($raw) > self::MAX_INPUT_BYTES) {
             throw new RefundException('qr_invalid', '收款码图片太大，请截一张屏幕截图上传');
@@ -87,6 +92,10 @@ final class RefundQrImage
         imagealphablending($canvas, true);
         imagecopyresampled($canvas, $source, 0, 0, 0, 0, $outW, $outH, $width, $height);
         unset($source);
+        // 在铺好白底、缩好尺寸的图上找（透明 PNG 直接找会把透明处当黑色）
+        if ($requireCode && RefundQrScanner::find($canvas) === null) {
+            throw new RefundException('qr_no_code', self::NO_CODE_MESSAGE);
+        }
         ob_start();
         $ok = imagejpeg($canvas, null, 88);
         $jpeg = (string) ob_get_clean();

@@ -39,6 +39,8 @@ final class RefundPresenter
             'claimed_at' => $refund->claimed_at ? (int) $refund->claimed_at : null,
             'resolved_at' => $refund->resolved_at ? (int) $refund->resolved_at : null,
             'reject_reason' => $refund->status === RefundRequest::STATUS_REJECTED ? $refund->reject_reason : null,
+            // 收款码无效被拒绝的：这个时间之前可以就这张订单重新申请（能不能申请仍以 check 的 eligibility 为准）
+            'resubmit_until' => $refund->resubmitUntil(RefundSettings::fromSettings()->windowSeconds()),
             // 冷静期内、且还没被认领时可以自己撤销；cancel_until 是这个机会的截止时间
             'can_cancel' => $refund->canCancel(),
             'cancel_until' => $refund->canCancel() ? (int) $refund->cancel_until : null,

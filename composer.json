@@ -17,6 +17,7 @@
         "google/cloud-storage": "^1.35",
         "google/recaptcha": "^1.2",
         "guzzlehttp/guzzle": "^7.8",
+        "khanamiryan/qrcode-detector-decoder": "^2.0",
         "laravel/framework": "^12.0",
         "laravel/horizon": "^5.30",
         "laravel/mcp": "^1.1",

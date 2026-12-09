@@ -22,6 +22,7 @@ use App\Services\Payg\PaygService;
 use App\Services\PaymentEnforcement;
 use App\Services\Refund\RefundEligibility;
 use App\Services\Refund\RefundOperator;
+use App\Services\Refund\RefundPresenter;
 use App\Services\Refund\RefundQrImage;
 use App\Services\Refund\RefundQueue;
 use App\Services\Refund\RefundService;
@@ -33,6 +34,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 use Laravel\Sanctum\Sanctum;
+use Tests\Support\RefundQrImages;
 use Tests\TestCase;
 
 /**
@@ -45,6 +47,7 @@ use Tests\TestCase;
 class SelfServiceRefundTest extends TestCase
 {
     use RefreshDatabase;
+    use RefundQrImages;
 
     private const GB = 1073741824;
     private const BOT_TOKEN = 'test-refund-bot-token-0123456789abcdefghij';
@@ -291,7 +294,7 @@ class SelfServiceRefundTest extends TestCase
         $this->assertSame($this->plan->id, (int) $user->fresh()->plan_id);
         $this->assertSame(0, RefundRequest::count());
 
-        $refund = $this->postJson('/api/v1/user/refund/apply', ['trade_no' => $order->trade_no, 'reason' => 'too_slow', 'reason_text' => '晚上卡', 'qr_code' => $this->qrDataUrl()])
+        $refund = $this->postJson('/api/v1/user/refund/apply', ['trade_no' => $order->trade_no, 'reason' => 'too_slow', 'reason_text' => '晚上卡', 'qr_code' => $this->qrScreenshotDataUrl()])
             ->assertStatus(200)
             ->assertJsonPath('data.status', 'pending')
             ->assertJsonPath('data.amount_total', 2000)
@@ -537,6 +540,66 @@ class SelfServiceRefundTest extends TestCase
         } catch (\App\Services\Refund\RefundException $e) {
             $this->assertSame('state_conflict', $e->reason);
         }
+    }
+
+    /**
+     * 收款码无效（用户传的是账单截图）：拒绝后套餐恢复，用户能就同一张订单重新申请、重新上传，
+     * 时间窗从拒绝生效那一刻起再给一遍；别的理由拒绝的照旧不能再申请。
+     */
+    public function test_qr_invalid_rejection_lets_the_user_apply_again_with_a_fresh_window(): void
+    {
+        $user = $this->user();
+        $order = $this->paidOrder($user, ['paid_at' => time() - 47 * 3600]);
+        $service = new RefundService();
+        $operator = RefundOperator::fromAdmin($this->staff());
+
+        // 收款码无效可以改写预设文案；不写就用预设
+        $first = $service->request($user->fresh(), $order, qr: $this->qr());
+        $first = $service->reject($first, $operator, RefundRequest::REJECT_QR_INVALID, '您上传的是支付宝账单截图，不是收款码');
+        $this->assertSame(RefundRequest::STATUS_REJECTED, $first->status);
+        $this->assertSame('您上传的是支付宝账单截图，不是收款码', $first->reject_reason);
+        $this->assertTrue($first->allowsResubmit());
+        // 邮件：标题改成「请重新上传收款码」，写明重新申请的截止时间，按钮回到这张订单
+        $mail = $this->sent()->last()->getOriginalMessage();
+        $this->assertStringStartsWith('请重新上传收款码 ' . $first->refund_no, $mail->getSubject());
+        $this->assertStringContainsString(date('Y-m-d H:i', (int) $first->resolved_at + 48 * 3600) . ' 之前完成', $mail->getHtmlBody());
+        $this->assertStringContainsString('/orders/' . $order->trade_no, $mail->getHtmlBody());
+
+        // 付款已经 47 小时，原来的窗口只剩 1 小时：截止时间按拒绝后再给 48 小时算
+        $check = RefundEligibility::check($user->fresh(), $order->fresh());
+        $this->assertTrue($check['eligible'], (string) $check['reason']);
+        $this->assertEqualsWithDelta(time() + 48 * 3600, $check['deadline_at'], 5);
+        $this->assertEqualsWithDelta(time() + 48 * 3600, RefundPresenter::forUser($first)['resubmit_until'], 5);
+
+        // 重新申请：新的一张单，时间线注明是重新提交；旧的那张不能再撤回拒绝
+        Sanctum::actingAs($user->fresh());
+        $second = $this->postJson('/api/v1/user/refund/apply', ['trade_no' => $order->trade_no, 'qr_code' => $this->qrScreenshotDataUrl()])
+            ->assertOk()->assertJsonPath('data.status', 'pending')->json('data.id');
+        $this->assertNotSame($first->id, $second);
+        $this->assertNull($user->fresh()->plan_id, '重新申请照样停用套餐');
+        $this->assertStringContainsString($first->refund_no, (string) collect(RefundRequest::find($second)->timeline)->firstWhere('action', 'requested')['note']);
+        $this->getJson('/api/v1/user/refund/check?trade_no=' . $order->trade_no)->assertOk()
+            ->assertJsonPath('data.eligibility.reason', 'in_progress')->assertJsonPath('data.refund.id', $second);
+        $admin = $this->user(['is_admin' => 1]);
+        $service->reject(RefundRequest::find($second), $operator, 'abuse');
+        try {
+            $service->reopen($first->fresh(), RefundOperator::fromAdmin($admin));
+            $this->fail('之后又申请过，旧的那张不能撤回拒绝');
+        } catch (\App\Services\Refund\RefundException $e) {
+            $this->assertStringContainsString('新的退款申请', $e->getMessage());
+        }
+        // 这次用别的理由拒绝：不能再申请
+        $this->assertSame('rejected', RefundEligibility::check($user->fresh(), $order->fresh())['reason']);
+
+        // 拒绝后的时间窗也会过：拒绝生效 49 小时后、付款也早过了 48 小时
+        $other = $this->user();
+        $otherOrder = $this->paidOrder($other);
+        $late = $service->request($other->fresh(), $otherOrder, qr: $this->qr());
+        $late = $service->reject($late, $operator, RefundRequest::REJECT_QR_INVALID);
+        $this->assertSame(RefundRequest::REJECT_CODES[RefundRequest::REJECT_QR_INVALID], $late->reject_reason);
+        Order::where('id', $otherOrder->id)->update(['paid_at' => time() - 100 * 3600]);
+        RefundRequest::where('id', $late->id)->update(['resolved_at' => time() - 49 * 3600]);
+        $this->assertSame('window_passed', RefundEligibility::check($other->fresh(), $otherOrder->fresh())['reason']);
     }
 
     /**
@@ -1388,6 +1451,43 @@ class SelfServiceRefundTest extends TestCase
                 $this->assertSame('qr_invalid', $e->reason);
             }
         }
+    }
+
+    public function test_qr_image_must_contain_a_qr_code_when_applying(): void
+    {
+        // 正常的收款码截图：二维码在中间、在竖长截图的下半截、底色透明，都认得出
+        foreach ([
+            'square' => $this->qrScreenshotDataUrl(),
+            'tall, code low' => $this->qrScreenshotDataUrl(720, 1600),
+            'transparent' => $this->qrScreenshotDataUrl(400, 400, transparent: true),
+            'wechat' => $this->qrScreenshotDataUrl(600, 900, content: 'wxp://f2f0000000000000000000000000test'),
+        ] as $label => $dataUrl) {
+            $this->assertNotNull(RefundQrImage::fromInput($dataUrl, requireCode: true), $label);
+        }
+
+        // 付款记录 / 账单截图：没有二维码就拒收；不要求时（纯余额单、后台）照旧只检查是不是图片
+        try {
+            RefundQrImage::fromInput($this->billScreenshotDataUrl(), requireCode: true);
+            $this->fail('没有二维码的截图应当拒收');
+        } catch (\App\Services\Refund\RefundException $e) {
+            $this->assertSame('qr_no_code', $e->reason);
+        }
+        $this->assertNotNull(RefundQrImage::fromInput($this->billScreenshotDataUrl()));
+
+        // 申请接口：图里没有二维码就拒收（reason = qr_no_code），账户不动
+        $user = $this->user();
+        $order = $this->paidOrder($user);
+        Sanctum::actingAs($user);
+        $this->assertTrue(RefundSettings::fromSettings()->qrScan);
+        $this->postJson('/api/v1/user/refund/apply', ['trade_no' => $order->trade_no, 'qr_code' => $this->billScreenshotDataUrl()])
+            ->assertStatus(400)->assertJsonPath('data.reason', 'qr_no_code');
+        $this->assertSame($this->plan->id, (int) $user->fresh()->plan_id);
+        $this->assertSame(0, RefundRequest::count());
+
+        // 应急开关：refund_qr_scan = 0 时申请接口不再识别
+        admin_setting(['refund_qr_scan' => 0]);
+        $this->postJson('/api/v1/user/refund/apply', ['trade_no' => $order->trade_no, 'qr_code' => $this->billScreenshotDataUrl()])
+            ->assertStatus(200)->assertJsonPath('data.status', 'pending');
     }
 
     public function test_api_trade_no_is_fetched_from_the_gateway_and_refreshes_the_card(): void

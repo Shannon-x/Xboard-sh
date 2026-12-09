@@ -89,6 +89,9 @@ final class RefundService
                 if ($check['amount_cash'] > 0 && $qr === null) {
                     throw new RefundException('qr_required', '请上传您的支付宝或微信收款码');
                 }
+                // 上一张因收款码无效被拒绝、这是重新提交的：在时间线上注明，后台一眼看得出来
+                $previous = RefundRequest::where('order_id', $lockedOrder->id)->orderByDesc('id')->first(['id', 'refund_no', 'status', 'reject_code']);
+                $resubmitOf = $previous !== null && $previous->allowsResubmit() ? (string) $previous->refund_no : null;
                 $state = OrderOpenState::find($lockedOrder->id);
                 $meta = [];
                 $frozen = $this->freeze($lockedUser, $lockedOrder, $state, (int) $check['traffic_used'], $meta);
@@ -125,7 +128,7 @@ final class RefundService
                     'card_version' => 1,
                     'card_synced_version' => 0,
                 ]);
-                $refund->log('requested', (string) $lockedUser->email);
+                $refund->log('requested', (string) $lockedUser->email, $resubmitOf !== null ? '重新提交（' . $resubmitOf . ' 因收款码无效被拒绝）' : null);
                 $refund->save();
                 if ($check['amount_cash'] > 0 && $qr !== null) {
                     RefundQr::store((int) $refund->id, $qr, $qrKey);
@@ -327,7 +330,9 @@ final class RefundService
     }
 
     /**
-     * 拒绝：账户恢复到申请前。$code 是 RefundRequest::REJECT_CODES 的键；custom 时 $text 必填。
+     * 拒绝：账户恢复到申请前。$code 是 RefundRequest::REJECT_CODES 的键；custom 时 $text 必填，
+     * 收款码无效（EDITABLE_REJECT_CODES）时 $text 选填，填了就代替预设文案（比如写明传的是账单截图）。
+     * 收款码无效拒绝的单，用户可以在订单页就同一张订单重新申请（RefundEligibility）。
      *
      * 已经交给群的单在这里不能直接拒绝：支付商可能已经照卡片退了钱（还没点「已退款」，或者卡片还没同步成
      * 「不用退款」），群外的转账这边拦不住，直接恢复套餐就是钱退了、套餐也回来了。这种单只发起撤回：
@@ -341,7 +346,8 @@ final class RefundService
         if (!array_key_exists($code, RefundRequest::REJECT_CODES)) {
             throw new RefundException('invalid', '拒绝理由不在可选范围内');
         }
-        $reasonText = $code === 'custom' ? $text : RefundRequest::REJECT_CODES[$code];
+        $editable = $code === 'custom' || (in_array($code, RefundRequest::EDITABLE_REJECT_CODES, true) && $text !== '');
+        $reasonText = $editable ? $text : RefundRequest::REJECT_CODES[$code];
         if ($reasonText === '') {
             throw new RefundException('invalid', '请填写拒绝理由');
         }
@@ -499,6 +505,10 @@ final class RefundService
             }
             if (RefundRequest::hasOpenFor((int) $user->id)) {
                 throw new RefundException('invalid', '这个用户有另一笔退款正在处理，不能撤回');
+            }
+            // 收款码无效拒绝之后，用户就这张订单重新申请过：以新的那张为准，旧的不能再拉回来
+            if (RefundRequest::where('order_id', $order->id)->where('id', '>', $locked->id)->exists()) {
+                throw new RefundException('invalid', '这张订单之后又提交过新的退款申请，不能撤回这一笔');
             }
             // 和申请时同一条规则：之后已生效的订单说明账户不再是这张订单开通后的样子；还没付的要先取消
             $later = Order::where('user_id', $user->id)->where('id', '>', $order->id)

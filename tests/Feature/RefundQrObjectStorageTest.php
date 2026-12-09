@@ -31,6 +31,7 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 use Laravel\Sanctum\Sanctum;
 use Psr\Http\Message\RequestInterface;
+use Tests\Support\RefundQrImages;
 use Tests\TestCase;
 
 /**
@@ -40,6 +41,7 @@ use Tests\TestCase;
 class RefundQrObjectStorageTest extends TestCase
 {
     use RefreshDatabase;
+    use RefundQrImages;
 
     private const BOT_TOKEN = 'test-refund-bot-token-0123456789abcdefghij';
     private const PASSWORD = 'secret-pass-123';
@@ -156,12 +158,7 @@ class RefundQrObjectStorageTest extends TestCase
 
     private function qrDataUrl(): string
     {
-        $image = imagecreatetruecolor(300, 300);
-        imagefill($image, 0, 0, imagecolorallocate($image, 255, 255, 255));
-        imagefilledrectangle($image, 20, 20, 80, 80, imagecolorallocate($image, 0, 0, 0));
-        ob_start();
-        imagepng($image);
-        return 'data:image/png;base64,' . base64_encode((string) ob_get_clean());
+        return $this->qrScreenshotDataUrl();
     }
 
     private function qr(): RefundQrImage

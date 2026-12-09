@@ -8,7 +8,7 @@ use Symfony\Component\Yaml\Yaml;
 use Tests\TestCase;
 
 /**
- * 2026-12-09：落地线路丢包严重的节点（biglobe 动态家宽、HiNet-02 的 1.5x 和 HY2、HiNet-03 1.5x、AT&T-02 1.5x）
+ * 2026-12-09：落地线路丢包严重的节点（biglobe 动态家宽、HiNet-02 和 HiNet-03 的 1.5x 和 HY2、AT&T-02 1.5x）
  * 不进任何自动组；vpngate 出口的日本 NTT/sony/softbank 也不进「自动选择」；韩国自动组不放 cf 加速。
  * 地区节点组里照旧能手选。
  */
@@ -19,11 +19,11 @@ class UnstableNodesAutoSkipTest extends TestCase
         '【1.5x】中转|台湾HiNet家宽-02🇹🇼|优秀',
         '【1x】HY2|台湾HiNet家宽-02🇹🇼',
         '【1.5x】中转|台湾HiNet家宽-03🇹🇼|优秀',
+        '【1x】HY2|台湾HiNet家宽-03🇹🇼',
         '【1.5x】中转|美国AT&T家宽-02套餐🇺🇸',
     ];
 
     private const KEEP = [
-        '【1x】HY2|台湾HiNet家宽-03🇹🇼',
         '【1.5x】中转|台湾HiNet动态家宽-01🇹🇼|优秀',
         '【1.5x】中转|日本KDDI家宽🇯🇵',
         '【1.5x】中转|台湾🇹🇼',
@@ -93,7 +93,7 @@ class UnstableNodesAutoSkipTest extends TestCase
                 $this->assertNotContains($n, $g[$auto]['members'], "$auto: $n");
             }
         }
-        $this->assertContains('【1x】HY2|台湾HiNet家宽-03🇹🇼', $g['🇹🇼 台湾自动']['members']);
+        $this->assertContains('【1.5x】中转|台湾HiNet动态家宽-01🇹🇼|优秀', $g['🇹🇼 台湾自动']['members']);
         $this->assertSame(['【1.5x】中转|韩国KT家宽🇰🇷'], $g['🇰🇷 韩国自动']['members']);
         $this->assertContains('【1x】CF加速|韩国sk家宽🇰🇷', $g['🇰🇷 韩国节点']['members']);
         $this->assertContains('【1.5x】中转|台湾HiNet家宽-02🇹🇼|优秀', $g['🇹🇼 台湾节点']['members']);

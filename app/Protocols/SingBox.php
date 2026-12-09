@@ -32,12 +32,12 @@ class SingBox extends AbstractProtocol
     /**
      * 测速组（urltest）不放的节点，和 Clash Meta 模板、Surge 自动组的整名剔除同口径：
      * 美国备用(动态)家宽三 出口大多时候不在美国，测速又显得特别快，会被自动选中（2026-12-06）；
-     * biglobe 动态家宽、HiNet-02（1.5x 和 HY2）、HiNet-03 1.5x、AT&T-02 1.5x 落地线路丢包严重，
+     * biglobe 动态家宽、HiNet-02 和 HiNet-03（1.5x 和 HY2）、AT&T-02 1.5x 落地线路丢包严重，
      * vpngate 出口的日本 NTT/sony/softbank 不稳，也不进测速组（2026-12-09）。
      * 选择组（selector）照旧列出全部节点，客户仍可手选。
      */
     private const URLTEST_SKIP = '/([|]美国备用(动态)?家宽三(🇺🇸)?$|[|]日本(NTT|sony|softbank)家宽(🇯🇵)?$'
-        . '|[|](日本biglobe动态家宽🇯🇵|台湾HiNet家宽-02🇹🇼)([|]优秀)?$|^【1[.]5x】中转[|](台湾HiNet家宽-03🇹🇼|美国AT&T家宽-02套餐🇺🇸)([|]优秀)?$)/iu';
+        . '|[|](日本biglobe动态家宽🇯🇵|台湾HiNet家宽-0[23]🇹🇼)([|]优秀)?$|^【1[.]5x】中转[|](美国AT&T家宽-02套餐🇺🇸)([|]优秀)?$)/iu';
 
     /** 测速组成员：去掉 URLTEST_SKIP 的节点；全被去掉时保留原样，免得组是空的 */
     public static function urltestMembers(array $tags): array

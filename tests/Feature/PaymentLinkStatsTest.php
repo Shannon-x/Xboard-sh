@@ -22,7 +22,7 @@ use Tests\TestCase;
 
 /**
  * 支付通道拉取统计：下单拿收款链接的成功 / 失败按通道计数、失败按原因归类，进 23:30 日报；
- * 白天失败过半或拉到链接没人付时告警。
+ * 白天失败偏多或拉到链接没人付时告警（按二项检验判断，见 PaymentLinkReport）。
  */
 class PaymentLinkStatsTest extends TestCase
 {
@@ -190,42 +190,122 @@ class PaymentLinkStatsTest extends TestCase
     {
         $payment = $this->payment();
         $now = time();
-        foreach (['A', 'B', 'C', 'D'] as $no) {
-            PaymentLinkStats::record($payment->id, $no, PaymentLinkStats::FAIL, 'x', $now); // 只有 4 次
-        }
+        PaymentLinkStats::record($payment->id, 'A', PaymentLinkStats::OK, '', $now);
+        PaymentLinkStats::record($payment->id, 'B', PaymentLinkStats::OK, '', $now);
+        PaymentLinkStats::record($payment->id, 'C', PaymentLinkStats::FAIL, 'x', $now);
+        PaymentLinkStats::record($payment->id, 'D', PaymentLinkStats::FAIL, 'x', $now);
+        // 4 次里失败 2 次：健康通道（失败率 10%）也有约 5% 的机会碰上，不算异常
         $this->assertSame(0, (new PaymentLinkReport())->checkHealth($now));
 
-        PaymentLinkStats::record($payment->id, 'E', PaymentLinkStats::FAIL, 'x', $now);
+        foreach (['E', 'F', 'G'] as $no) {
+            PaymentLinkStats::record($payment->id, $no, PaymentLinkStats::FAIL, 'x', $now);
+        }
         $payment->update(['enable' => false]);
+        $this->assertSame(0, (new PaymentLinkReport())->checkHealth($now), '停用的通道不告警');
+        Bus::assertNotDispatched(SendTelegramJob::class);
+    }
+
+    public function test_health_alerts_on_a_moderate_failure_rate_once_the_sample_is_large(): void
+    {
+        $payment = $this->payment();
+        $now = time();
+        for ($i = 0; $i < 100; $i++) {
+            PaymentLinkStats::record($payment->id, "n{$i}", $i < 30 ? PaymentLinkStats::FAIL : PaymentLinkStats::OK, '无满足收款规则金额通道', $now);
+        }
+
+        // 以前要失败过半才响；100 次失败 30 次在健康通道上几乎不可能
+        $this->assertSame(1, (new PaymentLinkReport())->checkHealth($now));
+        $alerts = $this->alerts();
+        $this->assertStringContainsString('拉取 100 次，失败 30 次（30%）', $alerts[0]);
+        $this->assertStringContainsString('平时不超过 10%', $alerts[0]);
+    }
+
+    public function test_health_uses_the_channels_own_failure_rate_when_it_is_usually_flaky(): void
+    {
+        $payment = $this->payment();
+        $now = Carbon::today()->setTime(20, 0)->timestamp;
+        // 前 7 天：100 次拉取失败 40 次，这个通道平时就这样
+        for ($i = 0; $i < 100; $i++) {
+            PaymentLinkStats::record($payment->id, "old{$i}", $i < 40 ? PaymentLinkStats::FAIL : PaymentLinkStats::OK, 'x', $now - 2 * 86400);
+        }
+        PaymentLinkStats::record($payment->id, 'A', PaymentLinkStats::OK, '', $now);
+        PaymentLinkStats::record($payment->id, 'B', PaymentLinkStats::OK, '', $now);
+        foreach (['C', 'D', 'E'] as $no) {
+            PaymentLinkStats::record($payment->id, $no, PaymentLinkStats::FAIL, 'x', $now);
+        }
+
+        // 同样 5 次失败 3 次，在平时失败 10% 的通道上会响（见上面的测试），这里不响
         $this->assertSame(0, (new PaymentLinkReport())->checkHealth($now));
         Bus::assertNotDispatched(SendTelegramJob::class);
     }
 
-    public function test_health_alerts_when_links_are_created_but_nobody_pays(): void
+    /** 前 7 天：$links 次拉成功，付了 $paid 笔 */
+    private function seedBaseline(Payment $payment, int $links, int $paid, int $now): void
     {
-        $payment = $this->payment();
         $user = User::create(['email' => 'u@example.test', 'password' => 'x', 'uuid' => (string) Str::uuid(), 'token' => Str::random(32)]);
         $plan = Plan::create(['name' => '月付', 'group_id' => 1, 'show' => true, 'sell' => true, 'renew' => true, 'transfer_enable' => 100, 'prices' => ['monthly' => 10]]);
-        $now = Carbon::today()->setTime(20, 0)->timestamp;
-        // 前 7 天：40 次成功拉取、付了 20 笔（转化 50%）
-        for ($i = 0; $i < 40; $i++) {
+        for ($i = 0; $i < $links; $i++) {
             PaymentLinkStats::record($payment->id, "old{$i}", PaymentLinkStats::OK, '', $now - 2 * 86400);
         }
-        for ($i = 0; $i < 20; $i++) {
+        for ($i = 0; $i < $paid; $i++) {
             Order::create([
                 'user_id' => $user->id, 'plan_id' => $plan->id, 'period' => 'monthly', 'type' => Order::TYPE_NEW_PURCHASE,
                 'trade_no' => Helper::generateOrderNo(), 'total_amount' => 1000, 'status' => Order::STATUS_COMPLETED,
                 'payment_id' => $payment->id, 'paid_at' => $now - 2 * 86400,
             ]);
         }
-        // 最近 2 小时：8 次拉成功，0 笔付款
-        for ($i = 0; $i < 8; $i++) {
-            PaymentLinkStats::record($payment->id, "new{$i}", PaymentLinkStats::OK, '', $now - 3600 - $i * 300);
+    }
+
+    /** 最近 2 小时（刚拉的 10 分钟之前）拉成功 $count 次 */
+    private function recentLinks(Payment $payment, int $count, int $now): void
+    {
+        for ($i = 0; $i < $count; $i++) {
+            PaymentLinkStats::record($payment->id, "new{$i}", PaymentLinkStats::OK, '', $now - 900 - $i * 60);
         }
+    }
+
+    public function test_health_alerts_when_links_are_created_but_nobody_pays(): void
+    {
+        $payment = $this->payment();
+        $now = Carbon::today()->setTime(20, 0)->timestamp;
+        $this->seedBaseline($payment, 40, 20, $now); // 转化 50%
+        $this->recentLinks($payment, 8, $now);       // 0.5⁸ ≈ 0.4%
 
         $this->assertSame(1, (new PaymentLinkReport())->checkHealth($now));
         $alerts = $this->alerts();
         $this->assertStringContainsString('拉到链接却没人付款', $alerts[0]);
         $this->assertStringContainsString('近 7 天转化 50%', $alerts[0]);
+    }
+
+    public function test_unpaid_alert_needs_more_links_on_a_low_conversion_channel(): void
+    {
+        $payment = $this->payment();
+        $now = Carbon::today()->setTime(20, 0)->timestamp;
+        $this->seedBaseline($payment, 50, 10, $now); // 转化 20%
+
+        // 以前 6 个链接没人付就响；转化 20% 的通道健康时也有 0.8⁶ ≈ 26% 的机会这样
+        $this->recentLinks($payment, 6, $now);
+        $this->assertSame(0, (new PaymentLinkReport())->checkHealth($now));
+        Bus::assertNotDispatched(SendTelegramJob::class);
+
+        // 21 个都没人付：0.8²¹ ≈ 0.9%，低于 1%
+        $this->recentLinks($payment, 21, $now);
+        $this->assertSame(1, (new PaymentLinkReport())->checkHealth($now));
+        $this->assertStringContainsString('最近 2 小时拉成功 21 次', $this->alerts()[0]);
+    }
+
+    public function test_unpaid_alert_stays_quiet_when_someone_paid_recently(): void
+    {
+        $payment = $this->payment();
+        $now = Carbon::today()->setTime(20, 0)->timestamp;
+        $this->seedBaseline($payment, 40, 20, $now);
+        $this->recentLinks($payment, 10, $now);
+        Order::create([
+            'user_id' => User::where('email', 'u@example.test')->value('id'), 'plan_id' => Plan::value('id'),
+            'period' => 'monthly', 'type' => Order::TYPE_NEW_PURCHASE, 'trade_no' => Helper::generateOrderNo(),
+            'total_amount' => 1000, 'status' => Order::STATUS_COMPLETED, 'payment_id' => $payment->id, 'paid_at' => $now - 1200,
+        ]);
+
+        $this->assertSame(0, (new PaymentLinkReport())->checkHealth($now));
     }
 }

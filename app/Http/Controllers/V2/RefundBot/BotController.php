@@ -230,7 +230,7 @@ class BotController extends Controller
         // 机器人只开放退款规则本身；通知群走 /bind，处理人员名单和密钥只在后台改
         $rules = array_intersect_key(RefundSettings::RULES, array_flip([
             'refund_enable', 'refund_window_hours', 'refund_traffic_limit_mb', 'refund_traffic_percent',
-            'refund_order_types', 'refund_order_types.*', 'refund_max_per_user',
+            'refund_order_types', 'refund_order_types.*', 'refund_upgrade', 'refund_max_per_user',
             'refund_fee_refundable', 'refund_remind_hours', 'refund_cancel_minutes',
         ]));
         $data = $this->validated($request, ['changes' => 'required|array'] + collect($rules)

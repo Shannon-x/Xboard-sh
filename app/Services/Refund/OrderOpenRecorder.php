@@ -26,10 +26,13 @@ final class OrderOpenRecorder
         'speed_limit', 'device_limit', 'plan_options', 'next_reset_at', 'last_reset_at', 'reset_count',
     ];
 
-    /** 哪些订单值得记：只有可能开放自助退款的类型（新购 / 续费的周期或一次性套餐） */
+    /**
+     * 哪些订单值得记：只有可能开放自助退款的类型（新购 / 续费 / 套餐变更的周期或一次性套餐）。
+     * 套餐变更的快照是换套餐之前的样子（旧套餐、旧到期日、旧周期的已用量），退款时照它换回去。
+     */
     public static function wanted(Order $order): bool
     {
-        return in_array((int) $order->type, RefundSettings::ALLOWED_TYPES, true);
+        return in_array((int) $order->type, RefundSettings::RECORDED_TYPES, true);
     }
 
     /** 开通前（刚锁住用户行、还没做任何改动时）取一份状态 */

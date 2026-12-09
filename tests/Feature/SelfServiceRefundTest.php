@@ -371,6 +371,79 @@ class SelfServiceRefundTest extends TestCase
         $this->assertSame(30 * self::GB, (int) $user->u + (int) $user->d, '旧周期用掉的流量还在');
     }
 
+    /** 先买一个便宜套餐，再补差价换成另一个套餐（折抵掉的旧订单会被标成已折抵） */
+    private function upgradedUser(array $upgrade = []): array
+    {
+        $big = Plan::create([
+            'name' => '大套餐', 'group_id' => $this->plan->group_id, 'show' => true, 'sell' => true, 'renew' => true,
+            'transfer_enable' => 200, 'device_limit' => 3, 'speed_limit' => null, 'reset_traffic_method' => 1,
+            'prices' => ['monthly' => 30],
+        ]);
+        $user = $this->user();
+        $old = $this->paidOrder($user, ['total_amount' => 500, 'paid_at' => time() - 3 * 86400]);
+        $user->refresh();
+        $user->update(['d' => 17 * self::GB]);
+        $before = $user->fresh()->only(['plan_id', 'group_id', 'expired_at', 'transfer_enable', 'device_limit']);
+        $change = $this->paidOrder($user->fresh(), $upgrade + [
+            'plan_id' => $big->id, 'type' => Order::TYPE_UPGRADE, 'total_amount' => 1613, 'handling_amount' => 65,
+            'surplus_amount' => 0, 'surplus_order_ids' => [$old->id],
+        ]);
+        return [$user->fresh(), $old->fresh(), $change, $before, $big];
+    }
+
+    public function test_plan_change_refund_puts_the_old_plan_back_and_un_discounts_its_orders(): void
+    {
+        [$user, $old, $change, $before, $big] = $this->upgradedUser();
+        $this->assertSame(Order::STATUS_DISCOUNTED, (int) $old->status);
+        $this->assertSame($big->id, (int) $user->plan_id);
+        $this->assertNotNull(OrderOpenState::find($change->id), '套餐变更单开通时也记快照');
+
+        // 默认关着：套餐变更不能自助退
+        $this->assertSame('type_unsupported', RefundEligibility::check($user, $change)['reason']);
+        admin_setting(['refund_upgrade' => 1]);
+        $ok = RefundEligibility::check($user, $change);
+        $this->assertTrue($ok['eligible']);
+        $this->assertSame(1678, $ok['amount_total'], '退这一单实付的差价和手续费');
+        $this->assertSame(20 * self::GB, $ok['traffic_limit'], '流量上限按新套餐的流量算');
+
+        $user->update(['d' => 2 * self::GB]);
+        $service = new RefundService();
+        $refund = $service->request($user->fresh(), $change, qr: $this->qr());
+        $user->refresh();
+        $this->assertEquals($before, $user->only(array_keys($before)), '申请后回到换之前的旧套餐和旧到期日');
+        $this->assertSame(19 * self::GB, (int) $user->u + (int) $user->d, '换之后用掉的流量记进旧套餐的已用');
+        $this->assertSame(Order::STATUS_DISCOUNTED, (int) $old->fresh()->status, '还没退完，旧订单先不动');
+
+        $operator = RefundOperator::fromAdmin($this->staff());
+        $refund = $service->complete($service->claim($refund, $operator), $operator);
+        $this->assertSame(Order::STATUS_CANCELLED, (int) $change->fresh()->status);
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $old->fresh()->status, '旧订单改回已完成，以后换套餐还能折抵');
+        $this->assertSame([$old->id], $refund->meta['restored_orders']);
+    }
+
+    public function test_plan_change_refund_is_refused_when_it_cannot_be_reversed_cleanly(): void
+    {
+        admin_setting(['refund_upgrade' => 1]);
+
+        // 拒绝：新套餐恢复，旧订单还是已折抵
+        [$user, $old, $change, , $big] = $this->upgradedUser();
+        $service = new RefundService();
+        $refund = $service->request($user, $change, qr: $this->qr());
+        $service->reject($refund, RefundOperator::fromAdmin($this->staff()), 'abuse');
+        $this->assertSame($big->id, (int) $user->fresh()->plan_id);
+        $this->assertSame(Order::STATUS_DISCOUNTED, (int) $old->fresh()->status);
+
+        // 折抵掉的旧订单被别处动过（不再是已折抵）：对不上账，不能退
+        [$user, $old, $change] = $this->upgradedUser();
+        $old->update(['status' => Order::STATUS_COMPLETED]);
+        $this->assertSame('superseded', RefundEligibility::check($user, $change)['reason']);
+
+        // 折抵超过新套餐价、多出的已退进余额：不退
+        [$user, , $change] = $this->upgradedUser();
+        $change->update(['refund_amount' => 300]);
+        $this->assertSame('type_unsupported', RefundEligibility::check($user, $change->fresh())['reason']);
+    }
+
     // ───────────────────────── 完成 / 拒绝 ─────────────────────────
 
     public function test_completing_cancels_the_order_returns_balance_part_and_revokes_commission(): void

@@ -28,7 +28,8 @@ use Illuminate\Support\Facades\Log;
  *   交群   pending      冷静期（refund_cancel_minutes）过后卡片发到支付商所在的群；从这一刻起用户不能再撤销
  *   认领   processing   记处理人；冷静期内认领同样立刻关闭用户的撤销
  *   释放   pending      认领人放弃，交给别人（撤销通道不会重新打开）
- *   完成   refunded     只能在撤销通道关闭之后：订单改为已取消、余额抵扣部分退回余额、佣金作废或扣回
+ *   完成   refunded     只能在撤销通道关闭之后：订单改为已取消、余额抵扣部分退回余额、佣金作废或扣回；
+ *                       套餐变更单折抵掉的旧订单改回已完成
  *   拒绝   rejected     账户照 freeze_snapshot 恢复
  *   撤销   cancelled    用户自己撤销（只能在冷静期内、且还没被认领），账户照 freeze_snapshot 恢复
  *   撤回拒绝 pending    管理员纠正误拒：账户重新冻结，退款单回到拒绝前所在的那一步
@@ -222,6 +223,20 @@ final class RefundService
                 // （见 OrderService::reopenFromCancelled 对「收过款之后才取消」的处理）
                 $order->status = Order::STATUS_CANCELLED;
                 $order->save();
+                // 套餐变更：账户在申请时已经换回旧套餐，旧套餐那几张被折抵掉的订单也改回「已完成」——
+                // 它们的钱没有退，以后再换套餐还要照常折抵；不改回去的话旧套餐剩下的价值就白白没了
+                if ((int) $order->type === Order::TYPE_UPGRADE) {
+                    $sources = RefundEligibility::surplusSourceIds($order);
+                    if ($sources !== []) {
+                        $restored = Order::whereIn('id', $sources)->where('user_id', $order->user_id)
+                            ->where('status', Order::STATUS_DISCOUNTED)
+                            ->update(['status' => Order::STATUS_COMPLETED]);
+                        $meta['restored_orders'] = $sources;
+                        if ($restored !== count($sources)) {
+                            $meta['warnings'][] = 'surplus_restore_partial';
+                        }
+                    }
+                }
                 // 网关上这笔即将（或已经）显示为已退款：结束退款回查，免得把官方退款当成用户绕过我们退款
                 PaymentVerification::where('subject_type', PaymentVerification::SUBJECT_ORDER)
                     ->where('subject_id', $order->id)

@@ -22,8 +22,16 @@ final class RefundSettings
     public const DEFAULT_CANCEL_MINUTES = 10;
     public const DEFAULT_POLL_SECONDS = 5;
 
-    /** 可以开放自助退款的订单类型：新购、续费。套餐变更 / 流量包牵涉折抵与叠加，不支持自助退款 */
+    /**
+     * 「订单类型」设置里能选的类型：新购、续费（后台页面是一个「含续费」勾选框，存的就是这两个）。
+     * 套餐变更另有开关 refund_upgrade（见 $upgrade）：它退的是这次变更实付的差价，账户回到变更前的旧套餐，
+     * 被折抵掉的旧订单改回已完成。单独一个键，后台旧页面保存「订单类型」时不会把它冲掉。
+     * 流量重置 / 流量加购牵涉叠加，不支持自助退款。
+     */
     public const ALLOWED_TYPES = [Order::TYPE_NEW_PURCHASE, Order::TYPE_RENEWAL];
+
+    /** 开通时要记快照的订单类型：设置里能打开的全部（套餐变更关着也照记，打开后部署之后的单就能退） */
+    public const RECORDED_TYPES = [Order::TYPE_NEW_PURCHASE, Order::TYPE_RENEWAL, Order::TYPE_UPGRADE];
 
     /** 后台 / 机器人可以写的键 → 校验规则 */
     public const RULES = [
@@ -33,6 +41,7 @@ final class RefundSettings
         'refund_traffic_percent' => 'nullable|integer|min:0|max:100',
         'refund_order_types' => 'nullable|array',
         'refund_order_types.*' => 'integer|in:1,2',
+        'refund_upgrade' => 'nullable|boolean',
         'refund_max_per_user' => 'nullable|integer|min:0|max:100',
         'refund_fee_refundable' => 'nullable|boolean',
         'refund_remind_hours' => 'nullable|integer|min:0|max:168',
@@ -62,6 +71,8 @@ final class RefundSettings
         public readonly ?int $threadId,
         public readonly int $pollSeconds,
         public readonly bool $botTokenSet,
+        /** 套餐变更（实付差价的那一单）能不能自助退款，默认关 */
+        public readonly bool $upgrade = false,
     ) {
     }
 
@@ -92,6 +103,7 @@ final class RefundSettings
             threadId: $thread > 0 ? $thread : null,
             pollSeconds: max(2, min(300, (int) admin_setting('refund_bot_poll_seconds', self::DEFAULT_POLL_SECONDS))),
             botTokenSet: self::botToken() !== '',
+            upgrade: (bool) (int) admin_setting('refund_upgrade', 0),
         );
     }
 
@@ -138,6 +150,7 @@ final class RefundSettings
             'refund_traffic_limit_mb' => $this->trafficLimitMb,
             'refund_traffic_percent' => $this->trafficPercent,
             'refund_order_types' => $this->orderTypes,
+            'refund_upgrade' => $this->upgrade,
             'refund_max_per_user' => $this->maxPerUser,
             'refund_fee_refundable' => $this->feeRefundable,
             'refund_remind_hours' => $this->remindHours,
@@ -160,6 +173,8 @@ final class RefundSettings
             'traffic_limit_bytes' => $this->trafficLimitBytes(),
             'traffic_percent' => $this->trafficPercent,
             'order_types' => $this->orderTypes,
+            // 套餐变更：退这次变更实付的差价，账户回到变更前的套餐
+            'upgrade' => $this->upgrade,
             // 按量充值（首充、续充）也可以退，不受 order_types 限制
             'payg' => true,
             // 网关实付部分只认易支付（支付宝、微信），USDT 等不能自助退款；纯余额支付的照常可以退
@@ -189,6 +204,8 @@ final class RefundSettings
             'refund_max_per_user' => $this->maxPerUser,
             // 1 = 新购，2 = 续费（普通套餐）
             'refund_order_types' => $this->orderTypes,
+            // 套餐变更（补差价换套餐）也能退：退这一单实付的差价，账户回到换之前的套餐
+            'refund_upgrade' => $this->upgrade ? 1 : 0,
             // 按量充值：首充、续充都能退，上限按这一笔买的流量算
             'refund_payg' => 1,
             // 只有支付宝、微信（易支付）付款的订单能退，USDT 等不行；前台据此写条件
@@ -207,7 +224,7 @@ final class RefundSettings
             if (!array_key_exists($key, self::RULES) || str_contains($key, '.') || $value === null) {
                 continue;
             }
-            if (in_array($key, ['refund_enable', 'refund_fee_refundable'], true)) {
+            if (in_array($key, ['refund_enable', 'refund_fee_refundable', 'refund_upgrade'], true)) {
                 $value = $value ? 1 : 0;
             } elseif ($key === 'refund_order_types') {
                 $value = array_values(array_unique(array_intersect(array_map('intval', (array) $value), self::ALLOWED_TYPES)));

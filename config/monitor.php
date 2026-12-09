@@ -34,6 +34,11 @@ return [
     // 定时任务连续失败（退出码非 0）几次才告警：汇率接口这类偶发失败不值得半夜叫人
     'schedule_failures_to_alert' => (int) env('MONITOR_SCHEDULE_FAILURES', 3),
 
+    // 节点自评负载 pressure（gemini 上报，max(CPU, 连接名额, 出口带宽)，内存告急为 1）达到这个值、
+    // 持续 node_pressure_minutes 分钟就告警（0 = 不看）。只在 Rust 节点上报了 pressure 时生效。
+    'node_pressure' => (float) env('MONITOR_NODE_PRESSURE', 0.8),
+    'node_pressure_minutes' => (int) env('MONITOR_NODE_PRESSURE_MINUTES', 10),
+
     // 同一个问题多久重复提醒一次（分钟）
     'repeat_minutes' => [
         'critical' => 30,

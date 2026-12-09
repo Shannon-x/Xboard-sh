@@ -22,6 +22,10 @@ final class NodeRuntimeMetrics
 
     /** gemini 在 rust_runtime 之外报的整数字段 */
     private const EXTRA_COUNTERS = ['tracked_users', 'active_source_ips', 'user_source_ip_pairs', 'reused_source_ip_pairs'];
+    /** pressure 是哪一项顶上去的；gemini 只发这几个值 */
+    public const PRESSURE_SOURCES = ['cpu', 'sessions', 'egress', 'memory'];
+    /** 正常在 0..1；超过 1 表示已经超载，但不信任离谱的值 */
+    private const MAX_PRESSURE = 4.0;
 
     private const MAX_RUNTIME_KEYS = 64;
     private const MAX_MAP_ENTRIES = 32;
@@ -42,7 +46,31 @@ final class NodeRuntimeMetrics
         if (is_array($metrics['rust_runtime'] ?? null)) {
             $extras['rust_runtime'] = self::runtime($metrics['rust_runtime']);
         }
+        $pressure = self::pressure($metrics['pressure'] ?? null);
+        if ($pressure !== null) {
+            $extras['pressure'] = $pressure;
+            $source = $metrics['pressure_source'] ?? null;
+            if (is_string($source) && in_array($source, self::PRESSURE_SOURCES, true)) {
+                $extras['pressure_source'] = $source;
+            }
+        }
         return $extras;
+    }
+
+    /**
+     * 节点自评的负载：max(CPU 占用, 会话名额占用, 出口带宽占用)，内存告急时直接是 1。
+     * 只收有限的非负数，保留三位小数。
+     */
+    public static function pressure(mixed $value): ?float
+    {
+        if (!is_int($value) && !is_float($value)) {
+            return null;
+        }
+        $value = (float) $value;
+        if (!is_finite($value) || $value < 0) {
+            return null;
+        }
+        return round(min($value, self::MAX_PRESSURE), 3);
     }
 
     /**

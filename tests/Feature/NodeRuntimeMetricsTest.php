@@ -228,4 +228,26 @@ class NodeRuntimeMetricsTest extends TestCase
         }
         $this->assertCount(64, $runtime, '键数有上限');
     }
+
+    #[Test]
+    public function pressure_is_kept_when_it_is_a_sane_number(): void
+    {
+        $node = $this->node();
+        ServerService::updateMetrics($node, $this->geminiMetrics(1, 1) + ['pressure' => 0.8734, 'pressure_source' => 'sessions']);
+        $metrics = $this->cached($node);
+        $this->assertSame(0.873, $metrics['pressure']);
+        $this->assertSame('sessions', $metrics['pressure_source']);
+
+        ServerService::updateMetrics($node, $this->geminiMetrics(1, 1) + ['pressure' => 1, 'pressure_source' => 'disk']);
+        $metrics = $this->cached($node);
+        $this->assertSame(1.0, $metrics['pressure']);
+        $this->assertArrayNotHasKey('pressure_source', $metrics, '不认识的来源不存');
+
+        $this->assertSame(4.0, NodeRuntimeMetrics::pressure(9.5));
+        foreach (['high', -0.1, NAN, INF, null, [0.5]] as $junk) {
+            $this->assertNull(NodeRuntimeMetrics::pressure($junk));
+        }
+        ServerService::updateMetrics($node, $this->geminiMetrics(1, 1) + ['pressure' => 'high']);
+        $this->assertArrayNotHasKey('pressure', $this->cached($node));
+    }
 }

@@ -97,11 +97,13 @@ class RealityTransition extends Command
         foreach ($this->realityServers() as $server) {
             $before = $this->snapshot($server);
             $old = strtolower((string) ($before['reality']['server_name'] ?? ''));
+            foreach ($before['reality']['extra_names'] ?? [] as $extra) {
+                if (isset($ports[$extra['server_name']]) || isset($ports[$old])) {
+                    throw new \RuntimeException("节点 {$server->id} 已有 extra_names，已在过渡中，不能再 apply");
+                }
+            }
             if (!isset($ports[$old])) {
                 continue;
-            }
-            if (!empty($before['reality']['extra_names'])) {
-                throw new \RuntimeException("节点 {$server->id} 已有 extra_names，可能已在过渡中");
             }
             $newPort = (int) $ports[$old];
             if ($newPort <= 0 || $newPort > 65535) {

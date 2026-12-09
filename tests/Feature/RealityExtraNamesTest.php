@@ -84,6 +84,7 @@ class RealityExtraNamesTest extends TestCase
             'rate' => 1,
             'protocol_settings' => [
                 'tls' => 2,
+                'network' => 'tcp',
                 'reality_settings' => [
                     'server_name' => 'd1.awsstatic.test',
                     'server_port' => 443,

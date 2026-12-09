@@ -606,6 +606,39 @@ class SelfServiceRefundTest extends TestCase
     }
 
     /**
+     * 已经发到群里的单用「收款码无效」拒绝：先是撤回待确认，这时还不能重新申请；
+     * 支付商点「没退，确认撤回」之后才变成已拒绝，用户收到「请重新上传收款码」，在付款后的时间窗内可以重新申请。
+     */
+    public function test_qr_invalid_on_a_refund_in_the_group_allows_resubmit_after_the_provider_confirms(): void
+    {
+        $user = $this->user();
+        $order = $this->paidOrder($user, ['paid_at' => time() - 20 * 3600]);
+        $service = new RefundService();
+        $refund = $this->coolOff($service->request($user->fresh(), $order, qr: $this->qr()));
+        $this->assertSame(1, $service->lockDue());
+
+        $withdrawing = $service->reject($refund->fresh(), RefundOperator::fromAdmin($this->staff()), RefundRequest::REJECT_QR_INVALID, '您上传的是支付宝账单截图，不是收款码');
+        $this->assertSame(RefundRequest::STATUS_WITHDRAWING, $withdrawing->status);
+        $this->assertFalse($withdrawing->allowsResubmit());
+        $this->assertNull(RefundPresenter::forUser($withdrawing)['resubmit_until']);
+        $this->assertSame('in_progress', RefundEligibility::check($user->fresh(), $order->fresh())['reason']);
+
+        $this->user(['is_staff' => 1, 'telegram_id' => 900002]);
+        $rejected = $service->confirmWithdraw($withdrawing, RefundOperator::fromTelegram(900002, '小周'));
+        $this->assertSame(RefundRequest::STATUS_REJECTED, $rejected->status);
+        $this->assertSame(RefundRequest::REJECT_QR_INVALID, $rejected->reject_code);
+        $this->assertStringStartsWith('请重新上传收款码 ' . $rejected->refund_no, $this->sent()->last()->getOriginalMessage()->getSubject());
+        $check = RefundEligibility::check($user->fresh(), $order->fresh());
+        $this->assertTrue($check['eligible'], (string) $check['reason']);
+        $this->assertSame((int) $order->paid_at + 48 * 3600, $check['deadline_at']);
+        $this->assertNotNull($user->fresh()->plan_id, '确认撤回后套餐恢复');
+
+        $again = $service->request($user->fresh(), $order->fresh(), qr: $this->qr());
+        $this->assertSame(RefundRequest::STATUS_PENDING, $again->status);
+        $this->assertNotSame($refund->id, $again->id);
+    }
+
+    /**
      * 「用户撤销了，钱却照退」是纯损失，所以撤销和退款互斥：用户还能撤销的时候谁都不能确认已退款，
      * 撤销通道一关（冷静期过了 / 被认领了）用户就撤不了。
      */

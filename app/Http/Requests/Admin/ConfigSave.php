@@ -88,6 +88,7 @@ class ConfigSave extends FormRequest
         'ticket_attachment_s3_path_style' => 'boolean',
         'ticket_attachment_s3_prefix' => 'nullable|string|max:128|regex:/^[\w\-\/.]*$/',
         'ticket_attachment_s3_public_url' => 'nullable|url|max:255',
+        'ticket_attachment_s3_proxy_download' => 'boolean',
         // subscribe
         'plan_change_enable' => '',
         'reset_traffic_method' => 'in:0,1,2,3,4',
@@ -170,9 +171,21 @@ class ConfigSave extends FormRequest
         'email_encryption' => 'nullable|string|max:32',
         'email_from_address' => 'nullable|string|email:strict|max:255',
         'remind_mail_enable' => '',
-        // 流量提醒：预警阈值（百分比）与「流量已用完」开关，都按周期只发一封
+        // 流量提醒（TrafficReminderSettings 有每一项的说明）：每个周期「快用完 / 仅剩一点 / 已用完」各一封，
+        // 另有单日用量异常提醒。快用完：按最近 window 天日均预计 forecast 天内用完；没法预测时用 percent；兜底 warn_gb
         'remind_traffic_percent' => 'nullable|integer|min:50|max:99',
+        'remind_traffic_forecast_days' => 'nullable|integer|min:1|max:14',
+        'remind_traffic_window_days' => 'nullable|integer|min:2|max:30',
+        'remind_traffic_warn_gb' => 'nullable|integer|min:0|max:10000',
+        'remind_traffic_low_enable' => '',
+        'remind_traffic_low_percent' => 'nullable|integer|min:80|max:99',
+        'remind_traffic_low_gb' => 'nullable|integer|min:0|max:1000',
         'remind_traffic_exhausted_enable' => '',
+        'remind_traffic_anomaly_enable' => '',
+        'remind_traffic_anomaly_gb' => 'nullable|integer|min:1|max:100000',
+        'remind_traffic_anomaly_multiple' => 'nullable|integer|min:2|max:100',
+        'remind_traffic_anomaly_min_days' => 'nullable|integer|min:1|max:30',
+        'remind_traffic_anomaly_cooldown_days' => 'nullable|integer|min:1|max:90',
         // 收据 / 续费账单邮件：开关、提前天数（0 或 1 = 只发到期前 24h 的最后提醒）、文案语言、开具方抬头、推荐套餐 id 列表
         'billing_receipt_enable' => '',
         'billing_invoice_enable' => '',

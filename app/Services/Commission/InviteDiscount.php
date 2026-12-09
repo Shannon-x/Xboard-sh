@@ -29,6 +29,10 @@ final class InviteDiscount
         if ($inviterId <= 0 || $inviterId === (int) $user->id) {
             return false;
         }
+        // 用注销过的邮箱重新注册的账号不算新人（见 ReturningUser）
+        if (\App\Services\AccountDeletion\ReturningUser::noNewbie((string) $user->email)) {
+            return false;
+        }
         return !Order::where('user_id', $user->id)
             ->whereNotIn('status', [Order::STATUS_PENDING, Order::STATUS_CANCELLED])
             ->exists();

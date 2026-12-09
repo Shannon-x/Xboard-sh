@@ -223,7 +223,7 @@ final class RefundWatchService
             $locked->recheck_at = null;
             $locked->recheck_stage = count(self::RECHECK_OFFSETS);
             $locked->last_error = mb_substr($source . '：网关已退款', 0, 255);
-        });
+        }, true);
         if ($outcome === null) {
             return;
         }

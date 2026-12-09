@@ -57,15 +57,18 @@ class Ticket extends Model
     
     /**
      * 关联的工单消息
+     *
+     * chaperone：取出的每条消息直接挂上这张工单。消息的 is_from_user / is_from_admin 要看工单发起人，
+     * 不挂的话列出 N 条消息会逐条再查 N 次工单。
      */
     public function messages(): HasMany
     {
-        return $this->hasMany(TicketMessage::class, 'ticket_id', 'id');
+        return $this->hasMany(TicketMessage::class, 'ticket_id', 'id')->chaperone('ticket');
     }
     
     // 即将删除
     public function message(): HasMany
     {
-        return $this->hasMany(TicketMessage::class, 'ticket_id', 'id');
+        return $this->hasMany(TicketMessage::class, 'ticket_id', 'id')->chaperone('ticket');
     }
 }

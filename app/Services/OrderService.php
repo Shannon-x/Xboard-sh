@@ -10,8 +10,10 @@ use App\Models\Coupon;
 use App\Models\BalanceLog;
 use App\Models\Order;
 use App\Models\Plan;
+use App\Models\RefundRequest;
 use App\Models\TrafficResetLog;
 use App\Models\User;
+use App\Services\Refund\OrderOpenRecorder;
 use App\Services\Billing\BillingDocumentService;
 use App\Services\EmailVerification;
 use App\Services\Commission\CommissionPolicy;
@@ -97,6 +99,10 @@ class OrderService
             if ($userService->isNotCompleteOrderByUserId($user->id)) {
                 throw new ApiException(__('You have an unpaid or pending order, please try again later or cancel it'));
             }
+            // 自助退款处理期间账户处于冻结（已恢复到那张订单开通前）：这时下的新单会被「拒绝退款 → 恢复套餐」冲掉
+            if (RefundRequest::hasOpenFor((int) $user->id)) {
+                throw new ApiException('您有一笔退款正在处理，处理完成或撤销申请后才能下新单');
+            }
             $plan = Plan::lockForUpdate()->findOrFail($plan->id);
             (new PlanService($plan))->validatePurchase($user, $period);
             $quote = app(PlanCustomizationService::class)->quote($plan, $period, $options, $user);
@@ -179,6 +185,8 @@ class OrderService
 
         $undeliverable = DB::transaction(function () use ($order, $plan) {
             $this->user = User::lockForUpdate()->find($order->user_id);
+            // 自助退款要用：开通前的用户状态，只有这一刻拿得到（见 OrderOpenRecorder）
+            $stateBeforeOpen = OrderOpenRecorder::wanted($order) ? OrderOpenRecorder::capture($this->user) : null;
             // 加购包要在任何副作用（checkAndReset、折抵标记）之前判断订阅还在不在：
             // 付款晚于到期 / 期间换了套餐 / 被封，这份流量已经没有可加的订阅，等多久都不会好。
             if ((string) $order->period === Plan::PERIOD_TRAFFIC_TOPUP) {
@@ -292,6 +300,7 @@ class OrderService
             if (!$order->save()) {
                 throw new \RuntimeException('订单信息保存失败');
             }
+            OrderOpenRecorder::store($order, $stateBeforeOpen, $this->user);
             return null;
         });
 
@@ -1359,9 +1368,15 @@ class OrderService
         $this->user->plan_id = $plan->id;
         $this->user->group_id = $plan->group_id;
 
-        if ($this->shouldRestartRenewalCycle($order, $oldExpiredAt, $usedTraffic, $oldTransferEnable)) {
-            // 周期从付款时刻重开，并发一份新配额。旧周期剩下的那段是"零流量空壳"，
-            // 对用户没有使用价值，放弃它换取立即可用的配额。
+        if ($this->shouldRestartRenewalCycle(
+            $order,
+            $oldExpiredAt,
+            $usedTraffic,
+            $oldTransferEnable,
+            $this->resolveUpcomingResetAt()
+        )) {
+            // 周期从付款时刻重开，并发一份新配额。走到这里说明旧到期日之前不会再有流量重置，
+            // 旧周期剩下的那段确实是"零流量空壳"，放弃它换取立即可用的配额。
             $this->user->expired_at = $this->getTime((string) $order->period, time());
             // performReset 内部按 user->plan + user->expired_at 推算 next_reset_at，
             // 必须先把新到期日和 plan 关系装好再重置，否则锚点会落在旧周期上。
@@ -1389,6 +1404,15 @@ class OrderService
      *      会白丢 28 天；未达阈值就维持原叠加逻辑。
      *   ② 从今天重开不会缩短到期日 —— 挡住"长周期用户买短周期"。年付剩 11 个月的用户
      *      即使流量跑完也满足条件①，若只看条件① 就会被一张月付单把 11 个月烧成 1 个月。
+     *   ③ 旧到期日之前不会再有流量重置 —— 只有这时旧周期剩下的才是"零流量空壳"。
+     *      按月重置的季付 / 半年付 / 年付用户某个月流量跑完时续费，剩下的几个月每月
+     *      还会照常重置、拿到新流量，并不是空壳；若只看①② 就会把这几个月整段丢掉。
+     *      真实事故（user 12983 / 工单 #5810）：半年付、每月 1 号重置，旧到期 2027-04-19，
+     *      11-30 当月流量用完续半年，被重开成 2027-05-30，白丢约 140 天。
+     *      月付用户若下次重置（如每月 1 号）早于到期日，同理不重开：叠加后照常在那天拿到新流量。
+     *      下次重置时间由调用方传入（见 resolveUpcomingResetAt），null 表示到期前不会再重置
+     *      （套餐不重置 / 系统设置为不重置）。下次重置恰好落在到期日（按到期日月重置的月付）
+     *      时，到期前同样拿不到新流量，仍算空壳，允许重开。
      *
      * 阈值复用 advance_cycle_used_ratio：它和 AdvanceCycleService 问的是同一个问题
      * （"流量算不算跑完了"），两处口径必须一致，不另立新配置项。
@@ -1397,7 +1421,8 @@ class OrderService
         Order $order,
         ?int $oldExpiredAt,
         int $usedTraffic,
-        int $transferEnable
+        int $transferEnable,
+        ?int $upcomingResetAt = null
     ): bool {
         if ((int) $order->type !== Order::TYPE_RENEWAL) {
             return false;
@@ -1417,7 +1442,40 @@ class OrderService
         }
 
         // 条件②：重开后的到期日不得早于原到期日（长周期买短周期时自动落回叠加）
-        return $this->getTime((string) $order->period, time()) > $oldExpiredAt;
+        if ($this->getTime((string) $order->period, time()) <= $oldExpiredAt) {
+            return false;
+        }
+
+        // 条件③：旧到期日之前不会再有流量重置（剩余时间确实是空壳）
+        return $upcomingResetAt === null || $upcomingResetAt >= $oldExpiredAt;
+    }
+
+    /**
+     * 当前（旧）周期内下一次流量重置的时间戳；套餐不会再重置时返回 null。
+     *
+     * 必须在改写 expired_at 之前调用：按到期日锚定的月 / 年重置要用旧到期日推算。
+     * 套餐（或系统设置）为不重置时一律 null，不看库里可能残留的 next_reset_at；
+     * 否则优先用库里排定的 next_reset_at —— 那是定时任务真正会执行的时间，可能被
+     * 补偿等操作保留得比重算结果更早（见 TrafficResetService::keepScheduledResetIfEarlier）；
+     * 库里没有时才按重算结果。已过期的 next_reset_at 原样返回：说明重置马上就会执行，
+     * 必然早于旧到期日，不该重开周期。
+     */
+    private function resolveUpcomingResetAt(): ?int
+    {
+        $calculated = app(TrafficResetService::class)->calculateNextResetTime($this->user);
+        if ($calculated === null) {
+            return null;
+        }
+
+        $scheduled = $this->user->next_reset_at;
+        if ($scheduled instanceof \DateTimeInterface) {
+            return $scheduled->getTimestamp();
+        }
+        if ($scheduled !== null) {
+            return (int) $scheduled;
+        }
+
+        return $calculated->getTimestamp();
     }
 
     private function applyPlanChangeCycle(Order $order, Plan $plan): void

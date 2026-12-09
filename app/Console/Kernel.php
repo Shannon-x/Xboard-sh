@@ -70,6 +70,8 @@ class Kernel extends ConsoleKernel
         $schedule->command('payment:refund-watch', ['--limit' => 600, '--max-seconds' => 480])->everyTenMinutes()->onOneServer()->withoutOverlapping(30)->runInBackground();
         // 付款异常自动封号满 180 天的用户自动删号；放在日报之前，当天删了谁 9:00 的邮件里就有
         $schedule->command('payment:purge-banned')->dailyAt('4:30')->onOneServer()->withoutOverlapping(60)->runInBackground();
+        // 自助注销：冷静期满自动执行（匿名化 + 存档），存档保留期满自动清除。不需要管理员确认
+        $schedule->command('account:process-deletions')->hourlyAt(17)->onOneServer()->withoutOverlapping(50)->runInBackground();
         // 支付异常每日邮件：管理员不常看 Telegram，自动处置、自动删号的结果每天汇总一次
         // 9:00 起每 15 分钟看一次，当天没发过才发：9:00 那一刻调度停着，恢复后也会补发
         $schedule->command('payment:alert-digest', ['--once-per-day'])->everyFifteenMinutes()->between('9:00', '23:59')->onOneServer()->withoutOverlapping(30)->runInBackground();
@@ -100,6 +102,9 @@ class Kernel extends ConsoleKernel
         $schedule->command('device:reconcile-online-counts')->everyMinute()->onOneServer()->withoutOverlapping(5)->runInBackground();
         // send
         $schedule->command('send:remindMail', ['--force'])->dailyAt('11:30')->onOneServer()->runInBackground();
+        // 流量提醒：只看最近上报过流量的用户（TrafficFetchJob 放进 traffic:remind_pending），快到线十来分钟内就能收到；
+        // 每天 11:00 后第一次顺带把最近一天有过流量的人整体判一遍兜底
+        $schedule->command('traffic:remind')->everyFiveMinutes()->onOneServer()->withoutOverlapping(10)->runInBackground();
         // 邮箱验证的到期前提醒（宽限期只剩 N 天的用户）
         $schedule->command('email-verify:remind')->dailyAt('11:35')->onOneServer()->runInBackground();
         // 佣金入账汇总：按 commission_notify_frequency 每天或每周一中午一封（instant 时命令直接返回）

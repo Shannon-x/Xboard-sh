@@ -5,6 +5,7 @@ namespace App\Services\Billing;
 use App\Models\BillingDocument;
 use App\Models\Order;
 use App\Models\PaygLog;
+use App\Models\RefundRequest;
 use App\Models\User;
 use Illuminate\Database\QueryException;
 
@@ -94,6 +95,33 @@ final class BillingArchive
         return $doc;
     }
 
+    /**
+     * 退款凭证：一张退款单一份，状态每变一次重存一次快照（处理中 → 已退款 / 未通过 / 已撤销），
+     * 编号就是退款单号，从头到尾不变。
+     */
+    public function storeRefund(RefundRequest $refund, array $data): BillingDocument
+    {
+        $doc = BillingDocument::where('refund_id', $refund->id)->first() ?: new BillingDocument();
+        try {
+            return $this->fill($doc, [
+                'user_id' => (int) $refund->user_id,
+                'order_id' => null,
+                'refund_id' => (int) $refund->id,
+                'kind' => BillingDocument::KIND_REFUND,
+                'stage' => (string) $refund->status,
+                'expired_at' => null,
+                'amount' => (int) $data['total'],
+            ], $data);
+        } catch (QueryException $e) {
+            // refund_id 唯一：并发的两次开具以先写入的那份为准，再照最新内容覆盖一次
+            $existing = BillingDocument::where('refund_id', $refund->id)->first();
+            if (!$existing) {
+                throw $e;
+            }
+            return $this->fill($existing, ['stage' => (string) $refund->status, 'amount' => (int) $data['total']], $data);
+        }
+    }
+
     public function markSent(BillingDocument $doc, string $channel): void
     {
         $doc->sent_at = time();
@@ -156,6 +184,10 @@ final class BillingArchive
         if ($doc->isPaygFloor()) {
             $log = PaygLog::find($doc->payg_log_id);
             return $log ? $docs->paygFloor($log) : null;
+        }
+        if ($doc->kind === BillingDocument::KIND_REFUND) {
+            $refund = $doc->refund_id ? RefundRequest::find($doc->refund_id) : null;
+            return $refund ? $docs->refund($refund) : null;
         }
         if ($doc->kind === BillingDocument::KIND_RECEIPT) {
             $order = $doc->order_id ? Order::find($doc->order_id) : null;

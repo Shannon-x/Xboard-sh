@@ -14,6 +14,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property int|null $order_id      收据对应的订单
  * @property int|null $pay_order_id  账单通过免登录付款链接下的订单（BillingPayService）；取消了会被下一单覆盖
  * @property int|null $payg_log_id   上网按量月度保底凭证对应的那一笔 v2_payg_log（kind 仍是 receipt，order_id 为空）
+ * @property int|null $refund_id     退款凭证对应的退款单（kind = refund，order_id 为空）
  * @property string $kind            receipt | invoice
  * @property string $doc_no          RC-20261007-7KQ2M9XA / INV-20261105-K3D8W1QZ / FL-20261101-…（见 BillingDocumentService::documentNumber）
  * @property string|null $stage      账单：first（到期前 N 天）| final（到期前 24 小时）
@@ -33,10 +34,13 @@ class BillingDocument extends Model
 {
     public const KIND_RECEIPT = 'receipt';
     public const KIND_INVOICE = 'invoice';
+    /** 自助退款的退款凭证：挂在 refund_id 上，stage 存退款单当前状态，每次状态变化重存快照 */
+    public const KIND_REFUND = 'refund';
 
     /** 列表接口给前端的细分类型：kind 之外再区分「订单收据」和「按量月度保底凭证」 */
     public const TYPE_ORDER = 'order';
     public const TYPE_PAYG_FLOOR = 'payg_floor';
+    public const TYPE_REFUND = 'refund';
 
     public const CHANNEL_EMAIL = 'email';
     public const CHANNEL_TELEGRAM = 'telegram';
@@ -55,6 +59,7 @@ class BillingDocument extends Model
         // 中文不转义成 \uXXXX：同样内容少占一半多空间
         'payload' => 'json:unicode',
         'payg_log_id' => 'integer',
+        'refund_id' => 'integer',
         'created_at' => 'timestamp',
         'updated_at' => 'timestamp',
     ];
@@ -122,6 +127,9 @@ class BillingDocument extends Model
         if ($this->isPaygFloor()) {
             return self::TYPE_PAYG_FLOOR;
         }
+        if ($this->kind === self::KIND_REFUND) {
+            return self::TYPE_REFUND;
+        }
         return $this->kind === self::KIND_RECEIPT ? self::TYPE_ORDER : $this->kind;
     }
 
@@ -137,6 +145,14 @@ class BillingDocument extends Model
     {
         if ($this->kind === self::KIND_RECEIPT) {
             return 'paid';
+        }
+        if ($this->kind === self::KIND_REFUND) {
+            // 退款凭证跟着退款单走：处理中 pending，已退款 refunded，被拒绝 / 用户撤销的是一张作废的凭证
+            return match ((string) $this->stage) {
+                RefundRequest::STATUS_REFUNDED => 'refunded',
+                RefundRequest::STATUS_REJECTED, RefundRequest::STATUS_CANCELLED => 'void',
+                default => 'pending',
+            };
         }
         $expiry = (int) $this->expired_at;
         if ((int) ($user?->expired_at ?? 0) > $expiry) {

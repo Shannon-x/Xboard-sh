@@ -48,7 +48,7 @@ class McpPlanAdvisorTest extends TestCase
         $this->base = $this->group('上网·基础');
         $this->sanwang = $this->group('上网·三网优化');
         $this->server('香港直连', $this->base, 1);
-        $this->server('香港中转', $this->base, 3);
+        $this->server('香港中转', $this->base, 1.5);
         $this->server('香港三网', $this->sanwang, 10);
 
         foreach ([['体验', 50, 5, 300], ['轻享', 150, 10, 800], ['悦享', 400, 20, 2800], ['畅享', 1000, 39, 8100]] as [$name, $gb, $price, $sanwang]) {
@@ -227,9 +227,9 @@ class McpPlanAdvisorTest extends TestCase
         $this->assertSame(15, $d['recommended']['longer_period']['saving_percent']);
         $this->assertNotEmpty($d['usage_guide']);
 
-        // 同样 120 GB 走联通 / 移动的中转（×3）：每月扣 360 GB，要悦享 400G
+        // 同样 120 GB 走联通 / 移动的中转（×1.5）：每月扣 180 GB，轻享 150G 不够，要悦享 400G
         $d = $this->tool($token, 'recommend_plan', ['monthly_gb' => 120, 'line' => 'relay'])['data'];
-        $this->assertEquals(360, $d['basis']['monthly_quota_needed_gb']);
+        $this->assertEquals(180, $d['basis']['monthly_quota_needed_gb']);
         $this->assertSame('悦享 400G', $d['recommended']['plan_name']);
         $this->assertSame('20.00', $d['recommended']['monthly_cost_yuan']);
 

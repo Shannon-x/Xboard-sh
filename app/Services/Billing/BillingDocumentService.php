@@ -8,12 +8,15 @@ use App\Models\Coupon;
 use App\Models\Order;
 use App\Models\PaygLog;
 use App\Models\Plan;
+use App\Models\RefundRequest;
 use App\Models\User;
 use App\Services\Commission\WithdrawalConfig;
 use App\Services\Payg\PaygConfig;
+use App\Services\Payg\PaygService;
 use App\Services\PlanCapacity;
 use App\Services\PlanCustomizationService;
 use App\Services\RenewService;
+use App\Services\Traffic\TrafficReminderSettings;
 use Illuminate\Support\Facades\App;
 use Mpdf\Mpdf;
 
@@ -87,16 +90,16 @@ class BillingDocumentService
         return max(0, min(3650, (int) admin_setting('billing_invoice_retention_days', 0)));
     }
 
-    /** 流量用量预警的阈值（百分比，50–99，默认 80）；同一周期只发一封 */
+    /** 没法预测时「快用完」的百分比线（50–99，默认 80）；其余阈值见 TrafficReminderSettings */
     public static function trafficWarnPercent(): int
     {
-        return max(50, min(99, (int) admin_setting('remind_traffic_percent', 80)));
+        return TrafficReminderSettings::fromSettings()->warnPercent;
     }
 
-    /** 流量用完时要不要再发一封「流量已用完」（同一周期只发一封） */
+    /** 流量用完时要不要发「流量已用完」（同一周期只发一封） */
     public static function trafficExhaustedEnabled(): bool
     {
-        return (bool) (int) admin_setting('remind_traffic_exhausted_enable', 1);
+        return TrafficReminderSettings::fromSettings()->exhaustedEnable;
     }
 
     public static function winbackEnabled(): bool
@@ -237,6 +240,124 @@ class BillingDocumentService
             'amount' => max(0, (int) $order->total_amount) + max(0, (int) ($order->balance_amount ?? 0))
                 + max(0, (int) ($order->discount_amount ?? 0)) + max(0, (int) ($order->surplus_amount ?? 0)),
         ];
+    }
+
+    // ---------------------------------------------------------------- 退款凭证
+
+    /**
+     * 自助退款的凭证与通知邮件数据：一份数据同时出 PDF（退款凭证）和邮件正文。
+     *
+     * 内容跟着退款单现在的状态走：处理中 → 「已收到申请」，已退款 → 「退款已完成」，被拒绝 → 「未通过」
+     * （不附 PDF：没有退款，凭证只是留档）。用户撤销的没有邮件，只把凭证改盖「已撤销」。
+     * 结构照 Stripe 的退款收据：大号退款金额 + 状态，退回到哪里各多少，原订单 / 原收据编号，到账说明。
+     * 用户没邮箱时返回 null。
+     */
+    public function refund(RefundRequest $refund): ?array
+    {
+        $user = User::find($refund->user_id);
+        if (!$user || !$user->email) return null;
+
+        $status = (string) $refund->status;
+        $refunded = $status === RefundRequest::STATUS_REFUNDED;
+        $open = in_array($status, RefundRequest::OPEN, true);
+        $stage = match ($status) {
+            RefundRequest::STATUS_REFUNDED => 'refunded',
+            RefundRequest::STATUS_REJECTED => 'rejected',
+            default => 'requested',
+        };
+        // 管理员撤回拒绝后重新受理的：邮件的标题和开头换一套说法（上一封是「未通过」），其余与「已收到申请」相同
+        $textStage = $stage === 'requested' && !empty(((array) ($refund->meta ?? []))['reopened_at']) ? 'reopened' : $stage;
+        $total = max(0, (int) $refund->amount_total);
+        $cash = max(0, (int) $refund->amount_cash);
+        $balance = max(0, (int) $refund->amount_balance);
+        $requestedAt = (int) ($refund->created_at ?: time());
+        $resolvedAt = $refund->resolved_at ? (int) $refund->resolved_at : null;
+        $receiptNo = BillingDocument::where('order_id', $refund->order_id)->where('kind', BillingDocument::KIND_RECEIPT)->value('doc_no');
+        $period = $this->periodName((string) $refund->period);
+        $typeKey = 'billing.type.' . (int) $refund->order_type;
+        $type = __($typeKey);
+        $rejectReason = $status === RefundRequest::STATUS_REJECTED
+            ? ((string) $refund->reject_reason !== '' ? (string) $refund->reject_reason : __('billing.refund.reason_default'))
+            : null;
+
+        $payments = [];
+        if ($cash > 0) {
+            $payments[] = ['label' => __('billing.refund.field.to_gateway'), 'method' => (string) ($refund->payment_name ?: '—'), 'amount' => $cash];
+        }
+        if ($balance > 0) {
+            // 这一行的标签已经写明去向，不再重复一遍「账户余额」
+            $payments[] = ['label' => __('billing.refund.field.to_balance'), 'method' => '', 'amount' => $balance];
+        }
+
+        $notes = [];
+        if ($open || $refunded) {
+            if ($cash > 0) $notes[] = __('billing.refund.note_arrival');
+            if ($balance > 0) $notes[] = __($refunded ? 'billing.refund.note_balance' : 'billing.refund.note_balance_pending', ['amount' => $this->money($balance)]);
+        }
+        if ($open) {
+            $notes[] = __('billing.refund.note_frozen');
+            // 撤销只在冷静期内有效：还能撤销就写明截止时间，不能了就明说，免得用户以为随时可以反悔
+            $notes[] = $refund->canCancel()
+                ? __('billing.refund.note_cancel_until', ['time' => $this->dateTime((int) $refund->cancel_until)])
+                : __('billing.refund.note_cancel_closed');
+        }
+        if ($rejectReason !== null) $notes[] = __('billing.refund.note_restored');
+
+        $data = $this->base() + [
+            'kind' => 'refund',
+            'refund_id' => (int) $refund->id,
+            'refund_status' => $status,
+            'refund_stage' => $stage,
+            'doc_title' => __('billing.refund.doc_title'),
+            'doc_title_en' => __('billing.refund.doc_title_en'),
+            'stamp' => __('billing.refund.stamp_' . $status),
+            'stamp_soft' => !$refunded,
+            'doc_no' => (string) $refund->refund_no,
+            'trade_no' => (string) $refund->trade_no,
+            'receipt_no' => $receiptNo ? (string) $receiptNo : null,
+            'issued_at' => $this->date(time()),
+            'requested_at' => $this->dateTime($requestedAt),
+            'resolved_at' => $resolvedAt ? $this->dateTime($resolvedAt) : null,
+            'plan_name' => (string) $refund->plan_name,
+            'plan_period' => $period,
+            'reject_reason' => $rejectReason,
+            'bill_to' => ['email' => $user->email, 'id' => (int) $user->id],
+            'items' => [[
+                'name' => (string) $refund->plan_name,
+                'period' => $period,
+                'details' => $type === $typeKey ? [] : [$type],
+                'until' => null,
+                'amount' => $total,
+            ]],
+            'totals' => [],
+            'total' => $total,
+            'payments' => $payments,
+            'balance_due' => 0,
+            // 最后一行写「已退款 / 待退款 / 未退款」：只有真退了才用强调色
+            'amount_label' => __('billing.refund.field.' . ($refunded ? 'refunded' : ($open ? 'to_refund' : 'not_refunded'))),
+            'notes' => $notes,
+            'headline' => __('billing.refund.headline_' . $textStage),
+            'intro' => __('billing.refund.intro_' . $textStage, [
+                'trade_no' => (string) $refund->trade_no,
+                'amount' => $this->money($total),
+                'date' => $this->dateTime($resolvedAt ?: time()),
+                'reason' => (string) $rejectReason,
+            ]),
+            'cta_label' => __('billing.refund.cta_' . $stage),
+            'cta_url' => $stage === 'rejected' ? $this->url('/dashboard') : $this->url('/orders/' . rawurlencode((string) $refund->trade_no)),
+            'has_pdf' => $stage !== 'rejected',
+            'archive_note' => $stage !== 'rejected',
+            'alternatives' => [],
+        ];
+        $data['subject'] = __('billing.refund.subject_' . $textStage, ['no' => $data['doc_no'], 'app' => $data['app_name']]);
+        $data['meta'] = array_values(array_filter([
+            [__('billing.refund.field.refund_no'), $data['doc_no']],
+            [__('billing.refund.field.trade_no'), $data['trade_no']],
+            $receiptNo ? [__('billing.refund.field.receipt_no'), (string) $receiptNo] : null,
+            [__('billing.refund.field.requested_at'), $data['requested_at']],
+            $resolvedAt ? [__('billing.refund.field.resolved_at'), $data['resolved_at']] : null,
+        ]));
+        return $this->decorate($data);
     }
 
     // ---------------------------------------------------------------- 按量月度保底
@@ -687,59 +808,159 @@ class BillingDocumentService
 
     // ---------------------------------------------------------------- 流量
 
-    public const TRAFFIC_WARN = 'warn';
-    public const TRAFFIC_EXHAUSTED = 'exhausted';
+    public const TRAFFIC_WARN = 'warn';           // 快用完
+    public const TRAFFIC_LOW = 'low';             // 仅剩一点
+    public const TRAFFIC_EXHAUSTED = 'exhausted'; // 已用完
+    public const TRAFFIC_ANOMALY = 'anomaly';     // 单日用量异常（只有这一件事时单独一封）
+    public const TRAFFIC_STAGES = [self::TRAFFIC_WARN, self::TRAFFIC_LOW, self::TRAFFIC_EXHAUSTED, self::TRAFFIC_ANOMALY];
 
     /**
-     * 流量提醒：warn = 用到阈值（默认 80%），exhausted = 用完。都不附 PDF。
-     * 正文给出已用 / 总量 / 剩余与下次重置日期；用完那封再带「也可以看看」的套餐，引导加购或升级。
+     * 流量提醒（TrafficReminderService 判定、SendBillingMailJob 发送），都不附 PDF。
+     *
+     * $context 是判定时算好的：rate（最近日均，字节 / 天）、period_end（重置 / 到期里较早的那个）、forecast（能不能预测）、
+     * kind（periodic / onetime / wallet）、anomaly（顺带提一句异常用量）、today_bytes / baseline（今天 / 平时日均）。
+     * 「预计 N 天后用完」按发信这一刻的剩余重新算；算出来已经撑得到截止日（刚加购、用量回落）就退回按百分比的说法，
+     * 邮件里写的「早于重置日」一定是真的。
      */
-    public function traffic(User $user, string $stage): array
+    public function traffic(User $user, string $stage, array $context = []): array
     {
-        $exhausted = $stage === self::TRAFFIC_EXHAUSTED;
+        $stage = in_array($stage, self::TRAFFIC_STAGES, true) ? $stage : self::TRAFFIC_WARN;
+        $now = time();
         $total = max(0, (int) $user->transfer_enable);
         $used = max(0, (int) $user->u + (int) $user->d);
         $percent = $total > 0 ? (int) min(100, floor($used * 100 / $total)) : 100;
         $remaining = max(0, $total - $used);
+        $remainingFmt = $this->bytes($remaining);
         $plan = $user->plan_id ? Plan::find($user->plan_id) : null;
         $resetAt = (int) ($user->next_reset_at ?? 0);
-        $resetDate = $resetAt > time() ? $this->date($resetAt) : null;
+        $resetDate = $resetAt > $now ? $this->date($resetAt) : null;
+        $expireAt = (int) ($user->expired_at ?? 0);
+        $expireDate = $expireAt > $now ? $this->date($expireAt) : null;
         $appName = (string) admin_setting('app_name', 'XBoard');
 
-        if ($exhausted) {
-            $intro = $resetDate
-                ? __('billing.traffic.intro_exhausted_reset', ['date' => $resetDate])
-                : __('billing.traffic.intro_exhausted');
-        } else {
-            $intro = $resetDate
-                ? __('billing.traffic.intro_warn_reset', ['pct' => $percent, 'remaining' => $this->bytes($remaining), 'date' => $resetDate])
-                : __('billing.traffic.intro_warn', ['pct' => $percent, 'remaining' => $this->bytes($remaining)]);
+        $kind = (string) ($context['kind'] ?? '');
+        if (!in_array($kind, ['periodic', 'onetime', 'wallet'], true)) {
+            $kind = $user->plan_id && PaygService::isWallet($user)
+                ? 'wallet'
+                : ($resetDate !== null || $expireDate !== null ? 'periodic' : 'onetime');
+        }
+        $wallet = $kind === 'wallet';
+
+        // 预测：最近日均 + 截止日（重置 / 到期里较早的）
+        $rate = isset($context['rate']) && (int) $context['rate'] > 0 ? (int) $context['rate'] : null;
+        $periodEnd = isset($context['period_end']) ? (int) $context['period_end'] : null;
+        $runout = $rate !== null ? $remaining / $rate : null;
+        $forecast = !$wallet && !empty($context['forecast']) && $rate !== null && $periodEnd !== null && $periodEnd > $now
+            && $runout < ($periodEnd - $now) / 86400;
+        $runoutText = null;
+        $deadline = null;
+        if ($forecast) {
+            $runoutText = $runout < 1
+                ? __('billing.traffic.runout_within_day')
+                : __('billing.traffic.runout_days', ['n' => max(1, (int) round($runout))]);
+            $deadline = $resetAt > 0 && $periodEnd === $resetAt
+                ? __('billing.traffic.deadline_reset', ['date' => $this->date($periodEnd)])
+                : __('billing.traffic.deadline_expire', ['date' => $this->date($periodEnd)]);
+        }
+        $rateFmt = $rate !== null ? $this->bytes($rate) : null;
+
+        $today = isset($context['today_bytes']) ? (int) $context['today_bytes'] : null;
+        $baseline = isset($context['baseline']) ? (int) $context['baseline'] : null;
+        $anomalyKnown = $today !== null && $baseline !== null;
+        $anomalyVars = $anomalyKnown ? ['today' => $this->bytes($today), 'baseline' => $this->bytes($baseline)] : [];
+
+        $vars = array_filter(['pct' => $percent, 'remaining' => $remainingFmt, 'app' => $appName,
+            'runout' => $runoutText, 'deadline' => $deadline, 'rate' => $rateFmt], fn ($v) => $v !== null);
+        $plansUrl = $this->url('/plans');
+        switch ($stage) {
+            case self::TRAFFIC_ANOMALY:
+                $subject = __('billing.traffic.subject_anomaly', $vars);
+                $headline = __('billing.traffic.headline_anomaly');
+                $intro = __('billing.traffic.intro_anomaly', $anomalyVars + ['today' => '', 'baseline' => '']);
+                $cta = [__('billing.traffic.cta_anomaly'), $this->url('/settings')];
+                break;
+            case self::TRAFFIC_EXHAUSTED:
+                $subject = __('billing.traffic.subject_exhausted', $vars);
+                $headline = __('billing.traffic.headline_exhausted');
+                $intro = match (true) {
+                    $wallet => __('billing.traffic.intro_wallet_exhausted'),
+                    $resetDate !== null => __('billing.traffic.intro_exhausted_reset', ['date' => $resetDate]),
+                    default => __('billing.traffic.intro_exhausted'),
+                };
+                $cta = [$wallet ? __('billing.traffic.cta_wallet') : __('billing.traffic.cta_exhausted'), $plansUrl];
+                break;
+            case self::TRAFFIC_LOW:
+                $subject = __($wallet ? 'billing.traffic.subject_wallet' : 'billing.traffic.subject_low', $vars);
+                $headline = __('billing.traffic.headline_low', $vars);
+                $intro = match (true) {
+                    $wallet => __('billing.traffic.intro_wallet_low', $vars),
+                    $forecast => __('billing.traffic.intro_low_forecast', $vars),
+                    default => __('billing.traffic.intro_low', $vars),
+                };
+                $cta = [$wallet ? __('billing.traffic.cta_wallet') : __('billing.traffic.cta_topup'), $plansUrl];
+                break;
+            default:   // 快用完
+                if ($wallet) {
+                    $subject = __('billing.traffic.subject_wallet', $vars);
+                    $headline = __('billing.traffic.headline_low', $vars);
+                    $intro = __('billing.traffic.intro_wallet_warn', $vars);
+                    $cta = [__('billing.traffic.cta_wallet'), $plansUrl];
+                    break;
+                }
+                $subject = __($forecast ? 'billing.traffic.subject_forecast' : 'billing.traffic.subject_warn', $vars);
+                $headline = __($forecast ? 'billing.traffic.headline_forecast' : 'billing.traffic.headline_warn', $vars);
+                $intro = match (true) {
+                    $forecast => __('billing.traffic.intro_forecast', $vars),
+                    $kind === 'onetime' => __('billing.traffic.intro_warn_onetime', $vars),
+                    $resetDate !== null => __('billing.traffic.intro_warn_reset', $vars + ['date' => $resetDate]),
+                    default => __('billing.traffic.intro_warn', $vars),
+                };
+                $cta = [__('billing.traffic.cta_warn'), $this->url('/traffic')];
         }
 
+        // 用量卡片底下那一行：剩余 · 下次重置（没有就写到期日）· 最近日均（能预测时）；用完了不写「剩余 0 MB」
+        $line = $remaining > 0 ? [__('billing.traffic.remaining') . ' ' . $remainingFmt] : [];
+        if ($resetDate !== null) {
+            $line[] = __('billing.traffic.resets_on') . ' ' . $resetDate;
+        } elseif ($expireDate !== null) {
+            $line[] = __('billing.traffic.expires_on') . ' ' . $expireDate;
+        }
+        if ($forecast) {
+            $line[] = __('billing.traffic.daily_avg') . ' ' . $rateFmt . __('billing.traffic.per_day');
+        }
+
+        $exhausted = $stage === self::TRAFFIC_EXHAUSTED;
         $data = $this->base() + [
             'kind' => 'traffic',
             'stage' => $stage,
             'doc_title' => __('billing.traffic.doc_title'),
             'doc_title_en' => __('billing.traffic.doc_title_en'),
-            'doc_no' => $this->date(time()),
-            'stamp' => $exhausted ? __('billing.traffic.stamp_exhausted') : __('billing.traffic.stamp_warn'),
-            'stamp_soft' => !$exhausted,
+            'doc_no' => $this->date($now),
+            'stamp' => __('billing.traffic.stamp_' . $stage),
+            // 快用完是提醒，其余三种（仅剩一点 / 已用完 / 异常）用红色印章
+            'stamp_soft' => $stage === self::TRAFFIC_WARN,
             'has_pdf' => false,
             'plan_name' => (string) ($plan?->name ?? ''),
             'percent' => $percent,
             'used_fmt' => $this->bytes($used),
             'quota_fmt' => $this->bytes($total),
-            'remaining_fmt' => $this->bytes($remaining),
+            'remaining_fmt' => $remainingFmt,
             'reset_date' => $resetDate,
+            'usage_line' => implode(' · ', $line),
+            'today_fmt' => $anomalyKnown && ($stage === self::TRAFFIC_ANOMALY || !empty($context['anomaly'])) ? $anomalyVars['today'] : null,
+            'baseline_fmt' => $anomalyKnown && ($stage === self::TRAFFIC_ANOMALY || !empty($context['anomaly'])) ? $anomalyVars['baseline'] : null,
+            'anomaly_extra' => $stage !== self::TRAFFIC_ANOMALY && !empty($context['anomaly']) && $anomalyKnown
+                ? __('billing.traffic.anomaly_extra', $anomalyVars) : null,
             'exhausted' => $exhausted,
-            'alternatives' => $exhausted ? $this->alternatives($user, $plan) : [],
-            'headline' => $exhausted ? __('billing.traffic.headline_exhausted') : __('billing.traffic.headline_warn', ['pct' => $percent]),
+            'alternatives' => $exhausted && !$wallet ? $this->alternatives($user, $plan) : [],
+            'headline' => $headline,
             'intro' => $intro,
-            'cta_label' => $exhausted ? __('billing.traffic.cta_exhausted') : __('billing.traffic.cta_warn'),
-            'cta_url' => $exhausted ? $this->url('/plans') : $this->url('/traffic'),
-            'subject' => $exhausted
-                ? __('billing.traffic.subject_exhausted', ['app' => $appName])
-                : __('billing.traffic.subject_warn', ['pct' => $percent, 'app' => $appName]),
+            'cta_label' => $cta[0],
+            'cta_url' => $cta[1],
+            'note' => $stage === self::TRAFFIC_ANOMALY
+                ? __('billing.traffic.note_anomaly', ['days' => TrafficReminderSettings::fromSettings()->anomalyCooldownDays])
+                : __('billing.traffic.note'),
+            'subject' => $subject,
             'bill_to' => ['email' => (string) $user->email, 'id' => (int) $user->id],
             'meta' => [],
             'items' => [],

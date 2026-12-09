@@ -11,6 +11,7 @@ use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Redis;
 
 class TrafficFetchJob implements ShouldQueue
@@ -99,5 +100,11 @@ class TrafficFetchJob implements ShouldQueue
         // 不管这次是真写入还是回执命中跳过，都把用户放进超量待检集合：集合语义，重复无害；
         // 上一次若在写入提交后、sadd 之前被杀，这里正好补上。
         Redis::sadd('traffic:pending_check', ...$userIds);
+        // 流量提醒待检（traffic:remind 每 5 分钟取）：尽力而为，失败不影响流量入账，每天还有一次兜底扫描
+        try {
+            Redis::sadd('traffic:remind_pending', ...$userIds);
+        } catch (\Throwable $e) {
+            Log::notice('[traffic-remind] 放入待检集合失败', ['error' => $e->getMessage()]);
+        }
     }
 }

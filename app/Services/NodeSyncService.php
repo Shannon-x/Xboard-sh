@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Support\NodeUserListCache;
 use App\Models\Server;
 use App\Models\User;
 use Illuminate\Support\Facades\Cache;
@@ -39,6 +40,7 @@ class NodeSyncService
      */
     public static function notifyUsersUpdatedByGroup(int $groupId): void
     {
+        NodeUserListCache::invalidate();
         $servers = Server::whereJsonContains('group_ids', (string) $groupId)
             ->get();
 
@@ -55,6 +57,7 @@ class NodeSyncService
      */
     public static function notifyUserChanged(User $user): void
     {
+        NodeUserListCache::invalidate();
         // 覆盖基础组 ∪ 已生效增值组的全部节点。add/remove 只看用户是否可用：
         // 一个节点会出现在这个列表里，本身就意味着用户对它有资格（组已命中）；
         // 失去资格的组由 NodeUserSyncJob 先推 remove，再进到这里重推仍有资格的。
@@ -102,6 +105,7 @@ class NodeSyncService
      */
     public static function notifyUsersUnavailable(iterable $users): int
     {
+        NodeUserListCache::invalidate();
         $usersByGroup = [];
         foreach ($users as $user) {
             if ($user->isAvailable()) {
@@ -151,6 +155,7 @@ class NodeSyncService
      */
     public static function notifyUserRemovedFromGroup(int $userId, int $groupId): void
     {
+        NodeUserListCache::invalidate();
         $servers = Server::whereJsonContains('group_ids', (string) $groupId)
             ->get();
 
@@ -170,6 +175,7 @@ class NodeSyncService
      */
     public static function notifyFullSync(int $nodeId): void
     {
+        NodeUserListCache::invalidate();
         if (!self::isNodeOnline($nodeId))
             return;
 

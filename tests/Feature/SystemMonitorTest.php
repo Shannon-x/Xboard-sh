@@ -4,10 +4,12 @@ namespace Tests\Feature;
 
 use App\Jobs\QueueCanaryJob;
 use App\Jobs\SendTelegramJob;
+use App\Models\Server;
 use App\Models\User;
 use App\Services\Monitor\QueueHealth;
 use App\Services\Monitor\ScheduleTracker;
 use App\Services\Monitor\SystemMonitor;
+use App\Utils\CacheKey;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Bus;
@@ -435,6 +437,51 @@ class SystemMonitorTest extends TestCase
         $this->assertSame('ok', $status['status']);
         $failed = ScheduleTracker::status($event, 'payment:link-health', '', ['started_at' => $now - 60, 'finished_at' => $now - 55, 'exit_code' => 1, 'failures' => 1], $now - 86400, $now, 150);
         $this->assertSame('failed', $failed['status']);
+    }
+
+    // ---- 节点负载 ----
+
+    private function nodeWithPressure(string $name, ?float $pressure, int $updatedAt, ?string $source = 'cpu'): Server
+    {
+        $node = Server::create([
+            'type' => 'vless', 'name' => $name, 'rate' => 1, 'group_ids' => ['1'], 'show' => true,
+            'host' => 'n.example.test', 'port' => '443', 'server_port' => 443, 'protocol_settings' => [],
+        ]);
+        $metrics = ['updated_at' => $updatedAt] + ($pressure !== null ? ['pressure' => $pressure, 'pressure_source' => $source] : []);
+        Cache::put(CacheKey::get('SERVER_VLESS_METRICS', $node->id), $metrics, 3600);
+        return $node;
+    }
+
+    public function test_report_lists_nodes_whose_pressure_is_high_and_fresh(): void
+    {
+        $hot = $this->nodeWithPressure('东京 01', 0.92, self::NOW - 30, 'sessions');
+        $this->nodeWithPressure('大阪 01', 0.5, self::NOW - 30);
+        $this->nodeWithPressure('掉线的', 0.99, self::NOW - 900);
+        $this->nodeWithPressure('Go 节点', null, self::NOW - 30);
+
+        $nodes = SystemMonitor::report(self::NOW)['nodes'];
+        $this->assertSame([[
+            'id' => $hot->id, 'name' => '东京 01', 'type' => 'vless', 'pressure' => 0.92, 'source' => 'sessions',
+        ]], $nodes);
+    }
+
+    public function test_node_pressure_alerts_only_after_it_persists(): void
+    {
+        $issues = SystemMonitor::issues($this->report(['nodes' => [
+            ['id' => 5, 'name' => '东京 01', 'type' => 'vless', 'pressure' => 0.92, 'source' => 'sessions'],
+        ]]), self::NOW);
+        $issue = collect($issues)->firstWhere('key', 'node:pressure:5');
+        $this->assertSame('warning', $issue['level']);
+        $this->assertSame(600, $issue['notify_after']);
+        $this->assertStringContainsString('92%', $issue['detail']);
+        $this->assertStringContainsString('连接名额', $issue['detail']);
+
+        SystemMonitor::notify([$issue], self::NOW);
+        SystemMonitor::notify([$issue], self::NOW + 300);
+        $this->assertSame([], $this->telegramTexts(), '不到 10 分钟不报');
+        SystemMonitor::notify([$issue], self::NOW + 600);
+        $this->assertCount(1, $this->telegramTexts());
+        $this->assertStringContainsString('节点「东京 01」持续高负载', $this->telegramTexts()[0]);
     }
 
     // ---- 接口 ----

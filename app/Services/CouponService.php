@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Exceptions\ApiException;
 use App\Models\Coupon;
 use App\Models\Order;
+use App\Models\User;
 use Illuminate\Support\Facades\DB;
 
 class CouponService
@@ -87,8 +88,11 @@ class CouponService
 
     public function checkLimitUseWithUser(): bool
     {
+        // 每人限用 N 次：同一邮箱以前注销掉的账号用过的也算（见 ReturningUser）
+        $user = User::find($this->userId);
+        $userIds = $user ? \App\Services\AccountDeletion\ReturningUser::lineage($user) : [(int) $this->userId];
         $usedCount = Order::where('coupon_id', $this->coupon->id)
-            ->where('user_id', $this->userId)
+            ->whereIn('user_id', $userIds)
             ->whereNotIn('status', [0, 2])
             ->count();
         if ($usedCount >= $this->coupon->limit_use_with_user)

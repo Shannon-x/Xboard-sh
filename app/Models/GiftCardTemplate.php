@@ -142,6 +142,10 @@ class GiftCardTemplate extends Model
             if ($user->created_at < (time() - ($maxDays * 86400))) {
                 return false;
             }
+            // 用注销过的邮箱重新注册的账号不算新用户（见 ReturningUser）
+            if (\App\Services\AccountDeletion\ReturningUser::noNewbie((string) $user->email)) {
+                return false;
+            }
         }
 
         // 检查付费用户条件

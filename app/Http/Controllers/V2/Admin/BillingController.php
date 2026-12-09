@@ -7,6 +7,7 @@ use App\Jobs\SendBillingMailJob;
 use App\Models\BalanceLog;
 use App\Models\BillingDocument;
 use App\Models\Order;
+use App\Models\RefundRequest;
 use App\Models\User;
 use App\Services\BalanceLedger;
 use App\Services\Billing\BillingDocumentService;
@@ -24,7 +25,7 @@ class BillingController extends Controller
         $request->validate([
             'user_id' => 'nullable|integer',
             'email' => 'nullable|string|max:191',
-            'kind' => 'nullable|in:receipt,invoice',
+            'kind' => 'nullable|in:receipt,invoice,refund',
             'order_id' => 'nullable|integer',
             'current' => 'nullable|integer|min:1',
             'pageSize' => 'nullable|integer|min:1|max:100',
@@ -71,7 +72,11 @@ class BillingController extends Controller
                     'amount' => (int) $d->amount,
                     'status' => $d->statusFor($user),
                     'order_id' => $d->order_id ? (int) $d->order_id : null,
-                    'order_trade_no' => $d->order_id ? ($orders[$d->order_id] ?? null) : null,
+                    // 退款凭证不占 order_id（那一格是收据的），原订单号在快照里
+                    'order_trade_no' => $d->order_id
+                        ? ($orders[$d->order_id] ?? null)
+                        : ($d->kind === BillingDocument::KIND_REFUND ? (((array) $d->payload)['trade_no'] ?? null) : null),
+                    'refund_id' => $d->refund_id ? (int) $d->refund_id : null,
                     'expired_at' => $d->expired_at ? (int) $d->expired_at : null,
                     'sent_at' => $d->sent_at ? (int) $d->sent_at : null,
                     'send_count' => (int) $d->send_count,
@@ -89,14 +94,16 @@ class BillingController extends Controller
     private function summary(): array
     {
         $agg = BillingDocument::query()
-            ->selectRaw("count(*) as total, coalesce(sum(size), 0) as bytes, sum(case when kind = 'receipt' then 1 else 0 end) as receipts")
+            ->selectRaw("count(*) as total, coalesce(sum(size), 0) as bytes, sum(case when kind = 'receipt' then 1 else 0 end) as receipts, sum(case when kind = 'refund' then 1 else 0 end) as refunds")
             ->first();
         $total = (int) ($agg->total ?? 0);
         $receipts = (int) ($agg->receipts ?? 0);
+        $refunds = (int) ($agg->refunds ?? 0);
         return [
             'total' => $total,
             'receipts' => $receipts,
-            'invoices' => $total - $receipts,
+            'refunds' => $refunds,
+            'invoices' => $total - $receipts - $refunds,
             'bytes' => (int) ($agg->bytes ?? 0),
             'invoice_retention_days' => BillingDocumentService::invoiceRetentionDays(),
         ];
@@ -117,6 +124,16 @@ class BillingController extends Controller
         if ($doc->isPaygFloor()) {
             // 按量月度保底凭证：没有订单，照开具时的快照重发
             SendBillingMailJob::resendPaygFloor($doc);
+        } elseif ($doc->kind === BillingDocument::KIND_REFUND) {
+            // 退款凭证：按退款单现在的状态重发对应的那一封（已收到申请 / 退款已完成 / 未通过）
+            $refund = $doc->refund_id ? RefundRequest::find($doc->refund_id) : null;
+            if (!$refund) {
+                return $this->fail([400, '凭证对应的退款单不存在']);
+            }
+            if ($refund->status === RefundRequest::STATUS_CANCELLED) {
+                return $this->fail([400, '用户已撤销这笔退款申请，没有邮件可重发']);
+            }
+            SendBillingMailJob::resendRefund($refund);
         } elseif ($doc->kind === BillingDocument::KIND_RECEIPT) {
             $order = $doc->order_id ? Order::find($doc->order_id) : null;
             if (!$order) {

@@ -48,7 +48,7 @@ class SurgePolicyGroupsTest extends TestCase
         $this->assertSame([
             '自动选择', '故障转移',
             '🇭🇰 香港节点', '🇹🇼 台湾节点', '🇯🇵 日本节点', '🇺🇸 美国节点', '🇸🇬 新加坡节点', '🇰🇷 韩国节点', '🌍 其他地区',
-            '🚇 3x 中转节点', '🛣️ 6x 专线节点', '🌐 10x 三网优化', '☁️ cf加速节点',
+            '🚇 1.5x 中转节点', '🛣️ 8x 专线节点', '🌐 10x 三网优化', '☁️ cf加速节点',
             'DIRECT',
         ], $g['Proxy']['members']);
     }
@@ -82,9 +82,9 @@ class SurgePolicyGroupsTest extends TestCase
     public function test_line_groups_by_multiplier(): void
     {
         $g = $this->policyGroups();
-        $this->assertSame('🚇 3x 自动', $g['🚇 3x 中转节点']['members'][0]);
-        $this->assertContains('优秀|[3x]中转|台湾hinet家宽02', $g['🚇 3x 中转节点']['members']);
-        $this->assertNotContains('【3x】中转|台湾seednet动态家宽🇹🇼', $g['🚇 3x 自动']['members']);
+        $this->assertSame('🚇 1.5x 自动', $g['🚇 1.5x 中转节点']['members'][0]);
+        $this->assertContains('优秀|[3x]中转|台湾hinet家宽02', $g['🚇 1.5x 中转节点']['members']);
+        $this->assertNotContains('【3x】中转|台湾seednet动态家宽🇹🇼', $g['🚇 1.5x 自动']['members']);
         $this->assertSame(['🌐 10x 自动', '【10x】三网优化|美国一🇺🇸', '【10x】中转|美国二🇺🇸'], $g['🌐 10x 三网优化']['members']);
         // 10gbps 不能被认成 10x
         $this->assertNotContains('日本樱花10gbps🌸hy2', $g['🌐 10x 三网优化']['members']);
@@ -138,7 +138,7 @@ class SurgePolicyGroupsTest extends TestCase
     public function test_surge6_uses_smart_for_region_and_line_auto_groups(): void
     {
         $g = $this->policyGroups(self::NAMES, true);
-        foreach (['🇭🇰 香港自动', '🇯🇵 日本自动', '🚇 3x 自动', '🎬 解锁节点'] as $name) {
+        foreach (['🇭🇰 香港自动', '🇯🇵 日本自动', '🚇 1.5x 自动', '🎬 解锁节点'] as $name) {
             $this->assertSame('smart', $g[$name]['type'], $name);
             $this->assertSame('hidden=true', $g[$name]['params'], $name);
         }
@@ -176,6 +176,69 @@ class SurgePolicyGroupsTest extends TestCase
         $g = $this->policyGroups(['【3x】中转|英国']);
         $this->assertArrayNotHasKey('🎬 解锁节点', $g);
         $this->assertSame('Proxy', $g['🎞️ 国际流媒体']['members'][0]);
+    }
+
+    /** 2026-12-02 起的规范名：倍率 3x→1.5x、6x→8x，名字末尾统一带旗帜，标签（优秀/独享）放最后 */
+    public function test_normalized_names_after_rate_change(): void
+    {
+        $names = [
+            '【8x】透传专线|香港动态家宽-01🇭🇰',
+            '【1.5x】中转|香港动态家宽-01🇭🇰|优秀',
+            '【1.5x】中转|日本NTT家宽🇯🇵',
+            '【8x】透传专线|日本NTT家宽🇯🇵',
+            '【1.5x】中转|台湾seednet动态家宽🇹🇼',
+            '【1x】CF加速|日本KDDI家宽🇯🇵',
+            '【10x】三网优化|美国一🇺🇸',
+            '【1.5x】中转|日本独享webarena🇯🇵|独享',
+            '【1.5x】中转|美国一🇺🇸',
+            '【1x】SS|美国AT&T静态第1车🇺🇸|不可直连',
+        ];
+        $g = $this->policyGroups($names);
+        $auto = $g['自动选择']['members'];
+        // 1.5x 不能因为含「5x」被当成高倍率
+        $this->assertContains('【1.5x】中转|香港动态家宽-01🇭🇰|优秀', $auto);
+        $this->assertContains('【1.5x】中转|美国一🇺🇸', $auto);
+        $this->assertNotContains('【8x】透传专线|香港动态家宽-01🇭🇰', $auto);
+        $this->assertNotContains('【10x】三网优化|美国一🇺🇸', $auto);
+        $this->assertNotContains('【1x】CF加速|日本KDDI家宽🇯🇵', $auto);
+        $this->assertNotContains('【1.5x】中转|台湾seednet动态家宽🇹🇼', $auto);
+        $this->assertNotContains('【1.5x】中转|日本NTT家宽🇯🇵', $auto);
+        $this->assertNotContains('【1x】SS|美国AT&T静态第1车🇺🇸|不可直连', $auto);
+        $jp = $g['🇯🇵 日本节点']['members'];
+        $this->assertNotContains('【1.5x】中转|日本NTT家宽🇯🇵', $jp);
+        $this->assertNotContains('【8x】透传专线|日本NTT家宽🇯🇵', $jp);
+        $this->assertNotContains('【1x】CF加速|日本KDDI家宽🇯🇵', $jp);
+        $this->assertContains('【1.5x】中转|日本独享webarena🇯🇵|独享', $jp);
+        $this->assertContains('【1.5x】中转|香港动态家宽-01🇭🇰|优秀', $g['🚇 1.5x 中转节点']['members']);
+        $this->assertNotContains('【1x】CF加速|日本KDDI家宽🇯🇵', $g['🚇 1.5x 中转节点']['members']);
+        $this->assertContains('【8x】透传专线|香港动态家宽-01🇭🇰', $g['🛣️ 8x 专线节点']['members']);
+        $this->assertNotContains('【1.5x】中转|美国一🇺🇸', $g['🛣️ 8x 专线节点']['members']);
+        $this->assertContains('【1x】CF加速|日本KDDI家宽🇯🇵', $g['☁️ cf加速节点']['members']);
+        $unlock = $g['🎬 解锁节点']['members'];
+        $this->assertContains('【1.5x】中转|日本独享webarena🇯🇵|独享', $unlock);
+        $this->assertContains('【1.5x】中转|美国一🇺🇸', $unlock);
+        $this->assertNotContains('【10x】三网优化|美国一🇺🇸', $unlock);
+    }
+
+    /** 2026-12-06：美国备用(动态)家宽三 出口常不在美国、测速虚快，不进任何自动组，美国节点组里仍可手选 */
+    public function test_us_backup_home3_stays_out_of_auto_groups(): void
+    {
+        $names = [
+            '【1.5x】中转|美国一🇺🇸',
+            '【1.5x】中转|美国备用家宽三🇺🇸',
+            '【8x】透传专线|美国备用家宽三🇺🇸',
+            '【1x】CF加速|美国备用动态家宽三🇺🇸',
+            '【1.5x】中转|美国备用洛杉矶家宽🇺🇸',
+        ];
+        $g = $this->policyGroups($names);
+        foreach (['自动选择', '故障转移', '🇺🇸 美国自动'] as $auto) {
+            $this->assertSame(['【1.5x】中转|美国一🇺🇸', '【1.5x】中转|美国备用洛杉矶家宽🇺🇸'], $g[$auto]['members'], $auto);
+        }
+        $us = $g['🇺🇸 美国节点']['members'];
+        $this->assertContains('【1.5x】中转|美国备用家宽三🇺🇸', $us);
+        $this->assertContains('【1x】CF加速|美国备用动态家宽三🇺🇸', $us);
+        $this->assertNotContains('【1.5x】中转|美国备用家宽三🇺🇸', $g['🚇 1.5x 自动']['members']);
+        $this->assertContains('【1.5x】中转|美国备用家宽三🇺🇸', $g['🚇 1.5x 中转节点']['members']);
     }
 
     public function test_default_template_only_references_generated_groups(): void

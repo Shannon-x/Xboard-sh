@@ -29,6 +29,7 @@ class BalanceLog extends Model
     public const TYPE_COMMISSION_TRANSFER = 'commission_transfer';  // 佣金划转到余额（入账）
     public const TYPE_ADMIN_ADJUST = 'admin_adjust';                // 后台手工调整（正负都有）
     public const TYPE_RECHARGE = 'recharge';                        // 充值（预留给充值插件）
+    public const TYPE_ACCOUNT_DELETED = 'account_deleted';          // 注销账号，余额作废（出账）
 
     public const TYPES = [
         self::TYPE_ORDER_PAY,
@@ -38,6 +39,7 @@ class BalanceLog extends Model
         self::TYPE_COMMISSION_TRANSFER,
         self::TYPE_ADMIN_ADJUST,
         self::TYPE_RECHARGE,
+        self::TYPE_ACCOUNT_DELETED,
     ];
 
     public const UPDATED_AT = null;

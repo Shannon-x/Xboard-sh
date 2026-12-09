@@ -66,9 +66,9 @@ class ClashMiLiteTemplateTest extends TestCase
     {
         $config = $this->template();
 
-        // 只允许 mrs 格式的小域名规则集（AI 两个，2026-11-16 同步）：mrs 二进制占内存很少，不能放大的 yaml/text 规则集
+        // 只允许 mrs 格式的小域名规则集（AI 两个，2026-11-16 同步；测 IP 网站 tools，2026-12-02）：mrs 二进制占内存很少，不能放大的 yaml/text 规则集
         $providers = $config['rule-providers'] ?? [];
-        $this->assertSame(['ai', 'google-ai'], array_keys($providers));
+        $this->assertSame(['ai', 'google-ai', 'tools'], array_keys($providers));
         foreach ($providers as $name => $provider) {
             $this->assertSame('mrs', $provider['format'] ?? null, "规则集 {$name} 要用 mrs 格式");
             $this->assertSame('domain', $provider['behavior'] ?? null, "规则集 {$name} 只能是域名集");
@@ -138,6 +138,9 @@ class ClashMiLiteTemplateTest extends TestCase
         $this->assertContains('DOMAIN-SUFFIX,sufe.uk,DIRECT', $rules);
         $this->assertContains('GEOIP,CN,DIRECT', $rules);
         $this->assertSame('MATCH,🐟 漏网之鱼', end($rules));
+        // 测 IP 网站跟主选择组同出口，放在国内直连之后、兜底之前 [ipcheck-20261202]
+        $this->assertSame('RULE-SET,tools,$app_name', $rules[count($rules) - 2]);
+        $this->assertGreaterThan(array_search('GEOIP,CN,DIRECT', $rules, true), count($rules) - 2);
 
         $groups = array_column($this->template()['proxy-groups'], 'proxies', 'name');
         // 苹果、微软默认直连，谷歌默认走代理，和完整模板一致
@@ -162,7 +165,8 @@ class ClashMiLiteTemplateTest extends TestCase
         $protocol = new ClashMeta(['uuid' => 'u', 'u' => 0, 'd' => 0, 'transfer_enable' => 1, 'expired_at' => null], $servers, 'mihomo', '1.19.32', 'clashmeta/1.19.32; mihomo/1.19.32');
         $config = Yaml::parse($protocol->handle()->getContent());
 
-        $this->assertSame(['ai', 'google-ai'], array_keys($config['rule-providers']));
+        $this->assertSame(['ai', 'google-ai', 'tools'], array_keys($config['rule-providers']));
+        $this->assertContains('RULE-SET,tools,苏菲家宽', $config['rules']);
         $this->assertCount(3, $config['proxies']);
         // 每个节点优先走 IPv4 [v4prefer-20261116]
         foreach ($config['proxies'] as $proxy) {
@@ -176,7 +180,8 @@ class ClashMiLiteTemplateTest extends TestCase
         $this->assertSame('REJECT', end($groups['自动选择']));
         $this->assertContains('【3x】中转|香港🇭🇰', $groups['🇭🇰 香港节点']);
         $this->assertNotContains('【3x】中转|香港🇭🇰', $groups['🇯🇵 日本节点']);
-        $this->assertSame(['🇯🇵 日本节点', '苏菲家宽', '自动选择', 'DIRECT', '🇺🇸 美国节点'], $groups['📢 谷歌服务']);
+        // 谷歌组末尾可选香港，默认仍是日本 [google-hk-20261206]
+        $this->assertSame(['🇯🇵 日本节点', '苏菲家宽', '自动选择', 'DIRECT', '🇺🇸 美国节点', '🇭🇰 香港节点'], $groups['📢 谷歌服务']);
         $this->assertContains('【3x】中转|日本樱花🇯🇵', $groups['🎬 解锁节点']);
         $this->assertContains('DOMAIN-SUFFIX,sufe.pro,苏菲家宽', $config['rules']);
     }

@@ -26,6 +26,14 @@ class PaymentController extends Controller
         try {
             $paymentService = new PaymentService($method, null, $uuid);
             $verify = $paymentService->notify($request->input());
+            // 已验签、但插件有意不确认的中间态（如 BEpusdt status=1「等待支付」）：网关会按周期重推，
+            // 直到付款（status=2）或过期（status=3）。应答保持与拒绝完全相同（422），网关行为不变；
+            // 只是不再记成「verify failed」warning —— 那会把每天几百条正常的等待推送伪装成验签失败，
+            // 让真正的验签失败淹没在噪音里。
+            if (is_array($verify) && !empty($verify['pending'])) {
+                $this->logPending($method, $uuid, $request, $verify);
+                return $this->fail([422, 'verify error']);
+            }
             if (!$verify) {
                 HookManager::call('payment.notify.failed', [$method, $uuid, $request]);
                 $this->logRejected('verify failed', $method, $uuid, $request);
@@ -74,6 +82,21 @@ class PaymentController extends Controller
                 'uuid' => (string) $uuid,
                 'ip' => $request->ip(),
                 'http_method' => $request->method(),
+            ]);
+        } catch (\Throwable $ignored) {
+        }
+    }
+
+    /** 已验签的未结清推送：只记 info，不触发 payment.notify.failed，也不算拒绝 */
+    private function logPending($method, $uuid, Request $request, array $verify): void
+    {
+        try {
+            Log::info('[payment] notify pending, not acknowledged', [
+                'method' => (string) $method,
+                'uuid' => (string) $uuid,
+                'status' => $verify['status'] ?? null,
+                'order_id' => $verify['order_id'] ?? null,
+                'ip' => $request->ip(),
             ]);
         } catch (\Throwable $ignored) {
         }

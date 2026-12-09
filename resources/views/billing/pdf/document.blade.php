@@ -1,4 +1,4 @@
-{{-- 收据 / 续费账单 / 按量月度保底凭证 PDF（mPDF 渲染：只用表格排版，不用 flex/grid；字体名对应 BillingDocumentService 注册的 fontdata） --}}
+{{-- 收据 / 续费账单 / 按量月度保底凭证 / 退款凭证 PDF（mPDF 渲染：只用表格排版，不用 flex/grid；字体名对应 BillingDocumentService 注册的 fontdata） --}}
 <!DOCTYPE html>
 <html lang="{{ $locale }}">
 <head>
@@ -118,6 +118,13 @@ a { color: #c94f2e; text-decoration: none; }
 @endforeach
 {{-- 照 Stripe 收据：最后一行写客户实际付了多少，不写「应付余额 ¥0.00」 --}}
 <tr class="due"><td>{{ __('billing.field.amount_paid') }}</td><td class="right">{{ $total_fmt }}</td></tr>
+@elseif($kind === 'refund')
+{{-- 退款凭证：合计 → 退回到哪里各多少 → 最后一行写「已退款 / 待退款 / 未退款」，只有真退了才用强调色 --}}
+<tr class="grand"><td>{{ __('billing.refund.field.total') }}</td><td class="right">{{ $total_fmt }}</td></tr>
+@foreach($payments as $row)
+<tr><td class="muted">{{ $row['label'] }}@if(($row['method'] ?? '') !== '') <span class="faint">· {{ $row['method'] }}</span>@endif</td><td class="right">{{ $row['amount_fmt'] }}</td></tr>
+@endforeach
+<tr class="{{ $stamp_soft ? 'grand' : 'due' }}"><td>{{ $amount_label }}</td><td class="right">{{ $total_fmt }}</td></tr>
 @else
 <tr class="grand {{ empty($closed_note) ? 'due' : '' }}"><td>{{ __('billing.field.amount_due') }}</td><td class="right">{{ $balance_due_fmt }}</td></tr>
 @if($auto_covered)
@@ -140,6 +147,9 @@ a { color: #c94f2e; text-decoration: none; }
 @endif
 @if($kind === 'payg_floor')
 @include('billing.pdf.payg_floor')
+@endif
+@if($kind === 'refund' && !empty($reject_reason))
+<div class="callout" style="margin-top:16pt">{{ __('billing.refund.field.reason') }}：{{ $reject_reason }}</div>
 @endif
 @foreach($notes as $note)
 <div class="note" style="margin-top:8pt">{{ $note }}</div>

@@ -6,6 +6,7 @@ use App\Jobs\Middleware\MailLaneThrottle;
 use App\Models\BillingDocument;
 use App\Models\CommissionWithdrawal;
 use App\Models\Order;
+use App\Models\RefundRequest;
 use App\Models\User;
 use App\Services\Billing\BillingArchive;
 use App\Services\Billing\BillingDocumentService;
@@ -42,12 +43,20 @@ class SendBillingMailJob implements ShouldQueue
     public const KIND_EXPIRED = 'expired';     // 到期当天：服务已暂停
     public const KIND_WINBACK = 'winback';     // 到期后第 N 天：挽回
     public const KIND_TRAFFIC = 'traffic';     // 流量用到阈值 / 用完
+    public const KIND_REFUND = 'refund';       // 自助退款：id 是 v2_refund_request 的 id，stage 是下面的 REFUND_*
+
+    /** 退款邮件的档：已收到申请 / 退款已完成 / 未通过；cancelled 只更新凭证快照、不发信（是用户自己撤的） */
+    public const REFUND_REQUESTED = 'requested';
+    public const REFUND_REFUNDED = 'refunded';
+    public const REFUND_REJECTED = 'rejected';
+    public const REFUND_CANCELLED = 'cancelled';
 
     /** 各类邮件对应的通知类别：收据 / 提现结果是交易类（null，永远发），账单与到期当天归「账单」，挽回归「营销」 */
     public const CATEGORY = [
         self::KIND_RECEIPT => null,
         self::KIND_PAYG_FLOOR => null,   // 与收据同为交易类：钱包里的钱被扣了，用户关不掉这封
         self::KIND_WITHDRAWAL => null,
+        self::KIND_REFUND => null,       // 交易类：退款进度用户关不掉
         self::KIND_INVOICE => NotificationPreference::BILLING,
         self::KIND_EXPIRED => NotificationPreference::BILLING,
         self::KIND_WINBACK => NotificationPreference::MARKETING,
@@ -70,7 +79,11 @@ class SendBillingMailJob implements ShouldQueue
      * @param int|null $expiry 邮件对应的到期时间戳：派发到执行之间用户续了费（expired_at 变了）就作废这封邮件
      * @param bool $force 后台重发：忽略「已发过」标记（receipt_sent_at / 自动续费将覆盖）
      */
-    public function __construct(public string $kind, public int $id, public ?string $stage = null, public ?int $expiry = null, public bool $force = false)
+    /**
+     * @param array $context 流量提醒：判定那一刻的剩余、日均、截止日、异常用量等（见 TrafficReminderService），
+     *                       发信时据此核对「派发之后有没有加过流量」，并写进邮件
+     */
+    public function __construct(public string $kind, public int $id, public ?string $stage = null, public ?int $expiry = null, public bool $force = false, public array $context = [])
     {
         $this->onQueue(self::laneFor($kind, $force));
     }
@@ -85,7 +98,7 @@ class SendBillingMailJob implements ShouldQueue
             return MailLane::TRANSACTIONAL;
         }
         return match ($kind) {
-            self::KIND_RECEIPT, self::KIND_PAYG_FLOOR, self::KIND_WITHDRAWAL => MailLane::TRANSACTIONAL,
+            self::KIND_RECEIPT, self::KIND_PAYG_FLOOR, self::KIND_WITHDRAWAL, self::KIND_REFUND => MailLane::TRANSACTIONAL,
             default => MailLane::BULK,
         };
     }
@@ -123,16 +136,36 @@ class SendBillingMailJob implements ShouldQueue
         self::dispatch(self::KIND_WITHDRAWAL, (int) $withdrawal->id)->afterCommit();
     }
 
+    /** 退款单状态变化后派发：邮件与凭证内容到执行时按退款单当时的状态组装。 */
+    public static function dispatchRefund(RefundRequest $refund, string $stage): void
+    {
+        self::dispatch(self::KIND_REFUND, (int) $refund->id, $stage)->afterCommit();
+    }
+
+    /** 后台重发：按退款单现在的状态发对应的那一封 */
+    public static function resendRefund(RefundRequest $refund): void
+    {
+        $stage = match ($refund->status) {
+            RefundRequest::STATUS_REFUNDED => self::REFUND_REFUNDED,
+            RefundRequest::STATUS_REJECTED => self::REFUND_REJECTED,
+            default => self::REFUND_REQUESTED,
+        };
+        self::dispatch(self::KIND_REFUND, (int) $refund->id, $stage, null, true);
+    }
+
     /** 到期后序列：第 1 档是「服务已暂停」，之后各档是挽回邮件（档号从 2 起，对应 billing_winback_days 的顺序）。 */
     public static function dispatchLifecycle(User $user, int $stage): void
     {
         self::dispatch($stage === 1 ? self::KIND_EXPIRED : self::KIND_WINBACK, (int) $user->id, (string) $stage, (int) $user->expired_at);
     }
 
-    /** 流量提醒：stage 是 BillingDocumentService::TRAFFIC_WARN / TRAFFIC_EXHAUSTED；去重标记由扫描侧先打好 */
-    public static function dispatchTraffic(User $user, string $stage): void
+    /**
+     * 流量提醒：stage 是 BillingDocumentService::TRAFFIC_*（快用完 / 仅剩一点 / 已用完 / 单日用量异常）；
+     * 去重标记由 TrafficReminderService 先打好。
+     */
+    public static function dispatchTraffic(User $user, string $stage, array $context = []): void
     {
-        self::dispatch(self::KIND_TRAFFIC, (int) $user->id, $stage);
+        self::dispatch(self::KIND_TRAFFIC, (int) $user->id, $stage, null, false, $context);
     }
 
     public static function resendReceipt(Order $order): void
@@ -156,6 +189,7 @@ class SendBillingMailJob implements ShouldQueue
             self::KIND_RECEIPT => $this->sendReceipt($docs, $archive),
             self::KIND_PAYG_FLOOR => $this->sendPaygFloor($docs, $archive),
             self::KIND_WITHDRAWAL => $this->sendWithdrawal($docs),
+            self::KIND_REFUND => $this->sendRefund($docs, $archive),
             self::KIND_EXPIRED => $this->sendExpired($docs),
             self::KIND_WINBACK => $this->sendWinback($docs),
             self::KIND_TRAFFIC => $this->sendTraffic($docs),
@@ -258,6 +292,38 @@ class SendBillingMailJob implements ShouldQueue
         return $this->notify($user, $data, 'billing.mail.withdrawal', null, null, $docs, null);
     }
 
+    /**
+     * 退款通知：先按退款单现在的状态重存凭证快照（面板里下载到的永远是最新状态的那份），再发这一档的邮件。
+     * 派发到执行之间状态又变了的不发：「已收到申请」排到时单子已经处理完，那封就过时了，后面那一档会自己发。
+     */
+    private function sendRefund(BillingDocumentService $docs, BillingArchive $archive): ?string
+    {
+        $refund = RefundRequest::find($this->id);
+        $user = $refund ? User::find($refund->user_id) : null;
+        if (!$refund || !$user) {
+            return null;
+        }
+        $data = $docs->refund($refund);
+        if ($data === null) {
+            return null;   // 用户没邮箱：没有凭证可开
+        }
+        $doc = $archive->storeRefund($refund, $data);
+        $current = match ($refund->status) {
+            RefundRequest::STATUS_REFUNDED => self::REFUND_REFUNDED,
+            RefundRequest::STATUS_REJECTED => self::REFUND_REJECTED,
+            RefundRequest::STATUS_CANCELLED => self::REFUND_CANCELLED,
+            default => self::REFUND_REQUESTED,
+        };
+        if ($current === self::REFUND_CANCELLED || (string) $this->stage !== $current) {
+            return null;
+        }
+        $data = $archive->data($doc, $docs) ?? $data;
+        $pdf = !empty($data['has_pdf'])
+            ? BillingDocumentService::withLocale(fn () => $docs->pdf($data), $doc->locale ?: null)
+            : null;
+        return $this->notify($user, $data, 'billing.mail.refund', $pdf, $doc, $docs, $archive);
+    }
+
     private function sendExpired(BillingDocumentService $docs): ?string
     {
         $user = $this->lifecycleUser();
@@ -277,25 +343,43 @@ class SendBillingMailJob implements ShouldQueue
     }
 
     /**
-     * 流量提醒：执行时再核一遍用量（派发到执行之间流量重置了、或套餐升级了就不发），
-     * 用完那封要求当前确实 ≥ 100%，预警那封要求仍 ≥ 阈值。
+     * 流量提醒：执行时再核一遍（派发到执行之间流量重置、续费、加购了就不发）。
+     *   已用完：现在确实已用 ≥ 总量；
+     *   快用完 / 仅剩一点：还没用完，且剩余没有比判定时多（多了 = 加过流量，那一刻的判断已经不成立）；
+     *   这两条不成立、但判定时顺带发现了异常用量的，改发单独的异常提醒，不把那件事丢掉；
+     *   单日用量异常：只要账号还有效就发。
+     * 不管收据 / 账单邮件开没开都用这套模板（原来关掉时会退回一个写死「已使用 80%」的老模板）。
      */
     private function sendTraffic(BillingDocumentService $docs): ?string
     {
         $user = User::find($this->id);
-        // 和扫描一样只发给套餐有效的用户：派发后到期了也不再发
+        // 只发给套餐有效的用户：派发后到期了也不再发
         if (!$user || !$user->email || !$user->isActive() || !$user->remind_traffic || (int) $user->transfer_enable <= 0) {
             return null;
         }
         if (!NotificationPreference::allows($user, self::CATEGORY[self::KIND_TRAFFIC])) {
             return null;
         }
-        $percent = ((int) $user->u + (int) $user->d) * 100 / (int) $user->transfer_enable;
-        $stage = $this->stage === BillingDocumentService::TRAFFIC_EXHAUSTED ? BillingDocumentService::TRAFFIC_EXHAUSTED : BillingDocumentService::TRAFFIC_WARN;
-        if ($percent < ($stage === BillingDocumentService::TRAFFIC_EXHAUSTED ? 100 : BillingDocumentService::trafficWarnPercent())) {
-            return null;
+        $context = $this->context;
+        $total = (int) $user->transfer_enable;
+        $used = (int) $user->u + (int) $user->d;
+        $stage = in_array($this->stage, BillingDocumentService::TRAFFIC_STAGES, true) ? $this->stage : BillingDocumentService::TRAFFIC_WARN;
+
+        $still = match ($stage) {
+            BillingDocumentService::TRAFFIC_EXHAUSTED => $used >= $total,
+            BillingDocumentService::TRAFFIC_ANOMALY => isset($context['today_bytes'], $context['baseline']),
+            // 升级前派发的老任务没有 context：按原来的口径，仍 ≥ 预警阈值才发
+            default => $used < $total && (isset($context['remaining'])
+                ? $total - $used <= (int) $context['remaining']
+                : $used * 100 / $total >= BillingDocumentService::trafficWarnPercent()),
+        };
+        if (!$still) {
+            if ($stage === BillingDocumentService::TRAFFIC_ANOMALY || empty($context['anomaly']) || !isset($context['today_bytes'], $context['baseline'])) {
+                return null;
+            }
+            $stage = BillingDocumentService::TRAFFIC_ANOMALY;
         }
-        return $this->notify($user, $docs->traffic($user, $stage), 'billing.mail.traffic', null, null, $docs, null);
+        return $this->notify($user, $docs->traffic($user, $stage, $context), 'billing.mail.traffic', null, null, $docs, null);
     }
 
     /**

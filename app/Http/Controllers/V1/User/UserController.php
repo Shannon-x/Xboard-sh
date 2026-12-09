@@ -155,7 +155,9 @@ class UserController extends Controller
                 'discount',
                 'commission_rate',
                 'telegram_id',
-                'uuid'
+                'uuid',
+                // 注销冷静期：预定执行注销的时间。有值时前端只显示注销进度和撤回（其余接口返回 423）
+                'deletion_due_at',
             ])
             ->first();
         if (!$user) {
@@ -225,11 +227,12 @@ class UserController extends Controller
         $user['subscribe_url'] = Helper::getSubscribeUrl($user['token']);
         $userService = new UserService();
         $user['reset_day'] = $userService->getResetDay($user);
-        // 纯新增键，旧前端不读：本周期流量加购规则 / 已加购量，以及此刻生效的增值线路（带展示名）。
-        $user['traffic_topup'] = $customizer->topupSummary($planModel, $user);
-        $user['addon_groups'] = $customizer->addonGroupsForUser($planModel, $user);
-        // 续费助手：提醒天数 + 上次配置的续费规格与金额 + 自动续费状态（需要余额 / 折扣等未 select 的列）
+        // 续费助手、流量加购要用到上面没 select 的列（余额、折扣、banned 等），单独取一份完整的
         $fullUser = User::find($request->user()->id);
+        // 纯新增键，旧前端不读：本周期流量加购规则 / 已加购量，以及此刻生效的增值线路（带展示名）。
+        // topupSummary 要看 banned：传精简后的 $user 时它读到 null，封禁用户也显示可加购
+        $user['traffic_topup'] = $customizer->topupSummary($planModel, $fullUser);
+        $user['addon_groups'] = $customizer->addonGroupsForUser($planModel, $user);
         $user['renew'] = app(\App\Services\RenewService::class)->payload($fullUser);
         // 上网按量钱包摘要（按量余额、本月用量、保底、自动补充）；不是按量套餐时为 null。纯新增键
         $user['payg'] = app(\App\Services\Payg\PaygService::class)->status($fullUser);

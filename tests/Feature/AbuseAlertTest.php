@@ -100,7 +100,8 @@ class AbuseAlertTest extends TestCase
         foreach ([self::SCANNER, self::NORMAL, self::OTHER] as $uid) {
             DB::table('v2_user')->insert([
                 'id' => $uid, 'email' => "u{$uid}@example.test", 'password' => 'x', 'uuid' => "uuid-{$uid}",
-                'token' => "token-{$uid}", 'u' => 0, 'd' => 0, 't' => 0, 'created_at' => now()->getTimestamp(), 'updated_at' => now()->getTimestamp(),
+                // 老用户：注册一个月了，不会被当成「新号大流量」
+                'token' => "token-{$uid}", 'u' => 0, 'd' => 0, 't' => 0, 'created_at' => now()->getTimestamp() - 30 * 86400, 'updated_at' => now()->getTimestamp(),
             ]);
         }
         Bus::fake([SendTelegramJob::class, SendEmailJob::class]);
@@ -434,7 +435,7 @@ class AbuseAlertTest extends TestCase
             ]);
         };
         foreach ([71, 72, 73, 74] as $uid) {
-            DB::table('v2_user')->insert(['id' => $uid, 'email' => "u{$uid}@example.test", 'password' => 'x', 'uuid' => "uuid-{$uid}", 'token' => "token-{$uid}", 'u' => 0, 'd' => 0, 't' => 0, 'created_at' => now()->getTimestamp(), 'updated_at' => now()->getTimestamp()]);
+            DB::table('v2_user')->insert(['id' => $uid, 'email' => "u{$uid}@example.test", 'password' => 'x', 'uuid' => "uuid-{$uid}", 'token' => "token-{$uid}", 'u' => 0, 'd' => 0, 't' => 0, 'created_at' => now()->getTimestamp() - 30 * 86400, 'updated_at' => now()->getTimestamp()]);
         }
         // 7：今天实际 120 GB（两个倍率的节点各 60）
         $stat(7, 0, 60);

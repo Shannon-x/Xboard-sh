@@ -3,6 +3,8 @@ namespace App\Http\Routes\V2;
 
 use App\Http\Controllers\V2\Admin\AbuseController;
 use App\Http\Controllers\V2\Admin\AccessLogController;
+use App\Http\Controllers\V2\Admin\AccessStatController;
+use App\Http\Controllers\V2\Admin\NodeTrafficController;
 use App\Http\Controllers\V2\Admin\AuthController;
 use App\Http\Controllers\V2\Admin\ConfigController;
 use App\Http\Controllers\V2\Admin\SecurityController;
@@ -195,6 +197,24 @@ class AdminRoute
                 $router->post('/queries', [AccessLogController::class, 'queries']);
                 $router->post('/result', [AccessLogController::class, 'result']);
                 $router->post('/testStorage', [AccessLogController::class, 'testStorage']);
+            });
+            // 访问分析（按天汇总的站点、节点、出站、端口、时段、用户、来源网段）：同样全部 POST
+            $router->group([
+                'prefix' => 'accessStat'
+            ], function ($router) {
+                $router->post('/overview', [AccessStatController::class, 'overview']);
+                $router->post('/rank', [AccessStatController::class, 'rank']);
+                $router->post('/siteUsers', [AccessStatController::class, 'siteUsers']);
+                $router->post('/nodes', [AccessStatController::class, 'nodes']);
+                $router->post('/hours', [AccessStatController::class, 'hours']);
+                $router->post('/users', [AccessStatController::class, 'users']);
+            });
+            // 节点流量（全部节点，含 Go 版 V2bX）：节点详情里有用户，同样全部 POST
+            $router->group([
+                'prefix' => 'nodeTraffic'
+            ], function ($router) {
+                $router->post('/overview', [NodeTrafficController::class, 'overview']);
+                $router->post('/node', [NodeTrafficController::class, 'node']);
             });
             // 滥用预警：和访问记录一样全部 POST，只读令牌调不到，每次查看和处理都进审计日志
             $router->group([

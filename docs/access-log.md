@@ -52,7 +52,7 @@ user_id  started_at  seconds  tcp|udp  host  port  outbound|-  source_ip  up  do
 
 ## 清理
 
-`php artisan access-log:prune [--dry-run]`，每天 03:25：删除超过保留期的 S3 对象、索引和汇总，7 天前的导出文件，365 天前的查询记录。
+`php artisan access-log:prune [--dry-run]`，每天 03:25：删除超过保留期的 S3 对象、索引和汇总（含访问分析的按天汇总表），7 天前的导出文件，365 天前的查询记录。
 
 建议在桶上另设生命周期规则兜底：`access-logs/v1/` 保留天数 + 2 天，`access-logs/exports/` 8 天。这样即使面板的计划任务停了，数据也不会超期留存。
 
@@ -68,6 +68,8 @@ user_id  started_at  seconds  tcp|udp  host  port  outbound|-  source_ip  up  do
 
 全进程排队 16,384 条、缓冲 16 MiB、单批 8 MiB、落盘目录 1 GiB（满了删最旧的批）。队列满时丢弃新记录并在批次头里计数（`dropped`），不会阻塞转发。
 
-## 全站的整合分析
+## 全站的汇总分析
 
-这里的查询是按人、按天找明细的。要看全站的流量去向、各出站和节点的连接质量、用户和来源网段的排行，用独立的小工具 `tools/access-lake`：它每晚把批次合成 Parquet 存进归档桶，按需用 DuckDB 查，不改面板和节点。见 [access-lake.md](access-lake.md)。
+这里的查询是按人、按天找明细的。要看全站的网站排行、各节点和出站的连接质量、用户和共用来源的排行，用后台的「访问分析」页：面板每 15 分钟把当天的批次汇总成按天的几张小表，页面只读这些表。各节点的流量（含 V2bX 节点）在「节点流量」页。两个页面都只有管理员能看，见 [access-stat.md](access-stat.md)。
+
+需要任意 SQL、跨月的长期归档时，另有独立的小工具 `tools/access-lake`：它每晚把批次合成 Parquet 存进归档桶，按需用 DuckDB 查，不改面板和节点。见 [access-lake.md](access-lake.md)。两者口径一致。

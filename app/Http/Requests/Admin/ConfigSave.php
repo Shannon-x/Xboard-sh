@@ -130,6 +130,9 @@ class ConfigSave extends FormRequest
         'abuse_spam_enable' => 'boolean',
         'abuse_p2p_enable' => 'boolean',
         'abuse_flood_enable' => 'boolean',
+        'abuse_watch_enable' => 'boolean',
+        'abuse_multi_enable' => 'boolean',
+        'abuse_bot_enable' => 'boolean',
         'abuse_share_online' => 'integer|min:0|max:1000',
         'abuse_share_online_minutes' => 'integer|min:5|max:1440',
         'abuse_share_daily' => 'integer|min:0|max:10000',
@@ -149,6 +152,22 @@ class ConfigSave extends FormRequest
         'abuse_sensitive_ports' => ['nullable', 'string', 'max:2000', 'regex:/^[\d\s,，;-]*$/u'],
         'abuse_mail_ports' => ['nullable', 'string', 'max:500', 'regex:/^[\d\s,，;-]*$/u'],
         'abuse_tracker_ports' => ['nullable', 'string', 'max:500', 'regex:/^[\d\s,，;-]*$/u'],
+        'abuse_share_devices' => 'integer|min:0|max:1000',
+        'abuse_traffic_new' => 'integer|min:0|max:100000',
+        'abuse_traffic_new_days' => 'integer|min:1|max:90',
+        'abuse_watch_hits' => 'integer|min:0|max:1000000',
+        'abuse_watch_domains' => 'nullable|string|max:60000',
+        'abuse_multi_accounts' => 'integer|min:0|max:10000',
+        'abuse_bot_hours' => 'integer|min:0|max:24',
+        'abuse_bot_days' => 'integer|min:1|max:14',
+        'abuse_bot_hour_mb' => 'integer|min:1|max:1000000',
+        // 按套餐单独设的阈值、按节点豁免的规则（判定名和规则名在 rules() 里按 AbuseRule 补上）
+        'abuse_plan_overrides' => 'nullable|array|max:500',
+        'abuse_plan_overrides.*.plan_id' => 'required|integer|min:1',
+        'abuse_plan_overrides.*.value' => 'required|integer|min:0|max:100000000',
+        'abuse_node_exempt' => 'nullable|array|max:500',
+        'abuse_node_exempt.*.node_id' => 'required|integer|min:1',
+        'abuse_node_exempt.*.rules' => 'required|array|min:1|max:16',
         // server
         'server_token' => 'nullable|string|min:16|max:128',
         'server_pull_interval' => 'integer',
@@ -304,7 +323,10 @@ class ConfigSave extends FormRequest
      */
     public function rules()
     {
-        return self::RULES;
+        return self::RULES + [
+            'abuse_plan_overrides.*.metric' => ['required', 'string', \Illuminate\Validation\Rule::in(array_keys(\App\Services\Abuse\AbuseRule::METRICS))],
+            'abuse_node_exempt.*.rules.*' => ['string', \Illuminate\Validation\Rule::in(\App\Services\Abuse\AbuseRule::NODE_EXEMPTABLE)],
+        ];
     }
 
     /**

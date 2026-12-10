@@ -7,12 +7,13 @@ use App\Models\AccessLogQuery;
 use App\Models\AccessLogUserDay;
 use App\Services\AccessLog\AccessLogConfig;
 use App\Services\AccessLog\AccessLogStorage;
+use App\Services\AccessStat\AccessStatRollup;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Log;
 
 /**
  * 访问记录过期清理。桶上的生命周期规则（建议给 {prefix}/v1/ 设同样的天数）删对象更省事，
- * 这里兜底：按保留天数删对象和目录、删日汇总、删 7 天前的导出；查询审计记录留一年。
+ * 这里兜底：按保留天数删对象和目录、删日汇总和访问分析的汇总表、删 7 天前的导出；查询审计记录留一年。
  */
 class AccessLogPrune extends Command
 {
@@ -27,7 +28,7 @@ class AccessLogPrune extends Command
         $dryRun = (bool) $this->option('dry-run');
         $cutoff = now()->startOfDay()->subDays($config->retentionDays - 1)->format('Y-m-d');
         $storage = $config->storageConfigured() ? app(AccessLogStorage::class) : null;
-        $stats = ['files' => 0, 'summaries' => 0, 'exports' => 0, 'queries' => 0];
+        $stats = ['files' => 0, 'summaries' => 0, 'exports' => 0, 'queries' => 0, 'stats' => 0];
 
         // 对象删掉了才删目录行：存储暂时不可用时目录留着，明天再删
         if ($storage !== null) {
@@ -50,6 +51,9 @@ class AccessLogPrune extends Command
             $query = AccessLogUserDay::query()->where('dt', $dt);
             $stats['summaries'] += $dryRun ? $query->count() : $query->delete();
         }
+
+        // 访问分析的汇总表里有用户 ID，和明细留一样久
+        $stats['stats'] = AccessStatRollup::prune($cutoff, $dryRun);
 
         $exports = AccessLogQuery::query()
             ->whereNotNull('export_key')

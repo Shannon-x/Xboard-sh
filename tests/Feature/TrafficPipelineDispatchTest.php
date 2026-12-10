@@ -19,7 +19,7 @@ use PHPUnit\Framework\Attributes\Test;
 use Tests\TestCase;
 
 /**
- * 节点上报 → 队列任务的形状（每块 2 个 + 整次 1 个 StatServerJob，payload 只带 id/rate），
+ * 节点上报 → 队列任务的形状（一次上报只有一个任务，每块一个事务、一行回执，payload 只带 id/rate），
  * 以及 JobReceipt 让重试恰好一次。
  */
 class TrafficPipelineDispatchTest extends TestCase
@@ -63,62 +63,87 @@ class TrafficPipelineDispatchTest extends TestCase
         return (fn () => $this->{$name})->call($job);
     }
 
-    /** 请求里只入队一个任务（整份上报），拆块在 worker 里做 */
-    private function fannedOut(Server $node, array $data): TrafficReportJob
+    private function seedUsers(array $data): void
     {
-        (new UserService())->trafficFetch($node, 'vless', $data);
+        foreach (array_chunk(array_keys($data), 500) as $ids) {
+            DB::table('v2_user')->insert(array_map(fn ($uid) => $this->userRow($uid), $ids));
+        }
+    }
+
+    /** 请求里只入队一个任务（整份上报）；它在 worker 里自己落库，不再派子任务 */
+    private function queuedReport(Server $node, array $data, ?string $parentKey = null): TrafficReportJob
+    {
+        (new UserService())->trafficFetch($node, 'vless', $data, $parentKey);
         Queue::assertPushedOn('traffic_fetch', TrafficReportJob::class);
         Queue::assertPushed(TrafficReportJob::class, 1);
-        Queue::assertNotPushed(TrafficFetchJob::class);
-        Queue::assertNotPushed(StatUserJob::class);
-        Queue::assertNotPushed(StatServerJob::class);
         $report = Queue::pushed(TrafficReportJob::class)->sole();
         $this->assertSame($data, $this->prop($report, 'data'));
-        $report->setJob($this->queuedJob('66666666-6666-6666-6666-666666666666'));
-        $report->handle();
         return $report;
     }
 
+    private function runReport(TrafficReportJob $report, string $uuid = '66666666-6666-6666-6666-666666666666'): void
+    {
+        $report->setJob($this->queuedJob($uuid));
+        $report->handle();
+    }
+
     #[Test]
-    public function one_report_dispatches_two_jobs_per_chunk_and_a_single_summed_server_stat_job(): void
+    public function one_report_is_one_queued_job_that_writes_every_chunk_itself(): void
     {
         Queue::fake();
         $node = $this->node(2);
         $data = $this->report(2500);
+        $this->seedUsers($data);
 
-        $this->fannedOut($node, $data);
+        $report = $this->queuedReport($node, $data);
+        $this->assertSame(['id', 'rate'], array_keys($this->prop($report, 'server')));
+        $this->assertSame($node->id, $this->prop($report, 'server')['id']);
+        $this->assertEquals(2, $this->prop($report, 'server')['rate']);
 
-        Queue::assertPushedOn('traffic_fetch', TrafficFetchJob::class);
-        Queue::assertPushed(TrafficFetchJob::class, 3);
-        Queue::assertPushedOn('stat', StatUserJob::class);
-        Queue::assertPushed(StatUserJob::class, 3);
-        Queue::assertPushedOn('stat', StatServerJob::class);
-        Queue::assertPushed(StatServerJob::class, 1);
+        $this->runReport($report);
+
+        // 原先这里会再派 3 + 3 + 1 个子任务；现在队列里自始至终只有这一个
+        Queue::assertPushed(TrafficReportJob::class, 1);
+        Queue::assertNotPushed(TrafficFetchJob::class);
+        Queue::assertNotPushed(StatUserJob::class);
+        Queue::assertNotPushed(StatServerJob::class);
 
         $expectU = array_sum(array_column($data, 0));
         $expectD = array_sum(array_column($data, 1));
-        Queue::assertPushed(StatServerJob::class, function (StatServerJob $job) use ($expectU, $expectD, $node) {
-            $this->assertSame([[$expectU, $expectD]], $this->prop($job, 'data'));
-            $this->assertSame(['id', 'rate'], array_keys($this->prop($job, 'server')));
-            $this->assertSame($node->id, $this->prop($job, 'server')['id']);
-            $this->assertEquals(2, $this->prop($job, 'server')['rate']);
-            return true;
+        $this->assertSame([$expectU * 2, $expectD * 2], [(int) DB::table('v2_user')->sum('u'), (int) DB::table('v2_user')->sum('d')]);
+        $this->assertSame(2500, DB::table('v2_user')->where('t', '>', 0)->count());
+        $this->assertSame(2500, DB::table('v2_stat_user')->count());
+        $this->assertSame([$expectU * 2, $expectD * 2], [(int) DB::table('v2_stat_user')->sum('u'), (int) DB::table('v2_stat_user')->sum('d')]);
+        // 按节点的统计不乘倍率，整次上报只有一行
+        $stat = DB::table('v2_stat_server')->where('server_id', $node->id)->sole();
+        $this->assertSame([$expectU, $expectD], [(int) $stat->u, (int) $stat->d]);
+
+        // 三块 = 三行回执（原先是七行），键就是原先 TrafficFetchJob 那三块的键
+        $parent = '66666666-6666-6666-6666-666666666666';
+        $expectKeys = array_map(fn ($i) => TrafficReportJob::receiptKey($parent, 'traffic_fetch', $i), [0, 1, 2]);
+        sort($expectKeys);
+        $keys = DB::table(JobReceipt::TABLE)->pluck('job_uuid')->all();
+        sort($keys);
+        $this->assertSame($expectKeys, $keys);
+    }
+
+    #[Test]
+    public function users_of_every_chunk_are_flagged_for_the_over_quota_and_reminder_checks(): void
+    {
+        Queue::fake();
+        $node = $this->node(1);
+        $data = $this->report(1200);
+        $this->seedUsers($data);
+        $flagged = [];
+        Redis::shouldReceive('sadd')->andReturnUsing(function (string $key, ...$ids) use (&$flagged) {
+            $flagged[$key] = array_merge($flagged[$key] ?? [], $ids);
+            return count($ids);
         });
-        // 分块保留 uid 作为键，且三块拼起来就是整份上报
-        $seen = [];
-        Queue::assertPushed(TrafficFetchJob::class, function (TrafficFetchJob $job) use (&$seen, $node) {
-            $this->assertSame(['id', 'rate'], array_keys($this->prop($job, 'server')));
-            $this->assertSame($node->id, $this->prop($job, 'server')['id']);
-            $this->assertLessThanOrEqual(1000, count($this->prop($job, 'data')));
-            $seen += $this->prop($job, 'data');
-            return true;
-        });
-        $this->assertSame($data, $seen);
-        // 七个子任务各有一个不同的回执键
-        $keys = collect([TrafficFetchJob::class, StatUserJob::class, StatServerJob::class])
-            ->flatMap(fn ($class) => Queue::pushed($class))
-            ->map(fn ($job) => $job->receiptKey());
-        $this->assertCount(7, $keys->filter()->unique());
+
+        $this->runReport($this->queuedReport($node, $data));
+
+        $this->assertSame(range(1, 1200), $flagged['traffic:pending_check']);
+        $this->assertSame(range(1, 1200), $flagged['traffic:remind_pending']);
     }
 
     #[Test]
@@ -143,7 +168,7 @@ class TrafficPipelineDispatchTest extends TestCase
     }
 
     #[Test]
-    public function rate_rewritten_by_the_traffic_hook_reaches_the_jobs(): void
+    public function rate_rewritten_by_the_traffic_hook_reaches_the_job(): void
     {
         Queue::fake();
         \App\Services\Plugin\HookManager::registerFilter('traffic.process.before', function (array $payload) {
@@ -151,9 +176,18 @@ class TrafficPipelineDispatchTest extends TestCase
             $server['rate'] = 7.5;
             return [$server, $protocol, $data];
         });
-        $this->fannedOut($this->node(2), $this->report(3));
-        Queue::assertPushed(StatUserJob::class, fn (StatUserJob $job) => $this->prop($job, 'server')['rate'] === 7.5);
-        \App\Services\Plugin\HookManager::reset();
+        try {
+            $data = $this->report(3);
+            $this->seedUsers($data);
+            $report = $this->queuedReport($this->node(2), $data);
+            $this->assertSame(7.5, $this->prop($report, 'server')['rate']);
+            $this->runReport($report);
+            // 1+2+3 = 6 上行、12 下行，乘 7.5 后逐用户取整：7 + 15 + 22、15 + 30 + 45
+            $this->assertSame([44, 90], [(int) DB::table('v2_user')->sum('u'), (int) DB::table('v2_user')->sum('d')]);
+            $this->assertSame([44, 90], [(int) DB::table('v2_stat_user')->sum('u'), (int) DB::table('v2_stat_user')->sum('d')]);
+        } finally {
+            \App\Services\Plugin\HookManager::reset();
+        }
     }
 
     #[Test]
@@ -167,12 +201,10 @@ class TrafficPipelineDispatchTest extends TestCase
     #[Test]
     public function sync_run_writes_the_same_totals_as_the_old_per_chunk_server_jobs(): void
     {
-        // QUEUE_CONNECTION=sync：dispatch 立即执行，三类任务真的落库
+        // QUEUE_CONNECTION=sync：dispatch 立即执行，三张表真的落库
         $node = $this->node(2);
         $data = $this->report(1200);
-        foreach (array_chunk(array_keys($data), 500) as $ids) {
-            DB::table('v2_user')->insert(array_map(fn ($uid) => $this->userRow($uid), $ids));
-        }
+        $this->seedUsers($data);
 
         (new UserService())->trafficFetch($node, 'vless', $data);
 
@@ -184,8 +216,8 @@ class TrafficPipelineDispatchTest extends TestCase
         $this->assertSame([$expectU * 2, $expectD * 2], [(int) DB::table('v2_user')->sum('u'), (int) DB::table('v2_user')->sum('d')]);
         $this->assertSame(1200, DB::table('v2_stat_user')->count());
         $this->assertSame([$expectU * 2, $expectD * 2], [(int) DB::table('v2_stat_user')->sum('u'), (int) DB::table('v2_stat_user')->sum('d')]);
-        // sync 任务也有 uuid：每个任务一张回执
-        $this->assertSame(5, DB::table(JobReceipt::TABLE)->count());
+        // sync 任务也有 uuid：每块一行回执
+        $this->assertSame(2, DB::table(JobReceipt::TABLE)->count());
     }
 
     private function queuedJob(string $uuid): Job
@@ -223,13 +255,10 @@ class TrafficPipelineDispatchTest extends TestCase
     #[Test]
     public function a_report_that_fails_part_way_and_is_retried_counts_every_chunk_once(): void
     {
-        // QUEUE_CONNECTION=sync：子任务在派发时就执行。第一块落库后 Redis 出错，本任务失败；
-        // 重试时第一块的回执已在，不会再记一遍，其余几块照常入账。
+        // 第一块提交之后 Redis 出错，本任务失败；重试时第一块的回执已在，不会再记一遍，其余几块照常入账。
         $node = $this->node(2);
         $data = $this->report(2500);
-        foreach (array_chunk(array_keys($data), 500) as $ids) {
-            DB::table('v2_user')->insert(array_map(fn ($uid) => $this->userRow($uid), $ids));
-        }
+        $this->seedUsers($data);
         $calls = 0;
         Redis::shouldReceive('sadd')->andReturnUsing(function () use (&$calls) {
             if ($calls++ === 0) {
@@ -241,8 +270,7 @@ class TrafficPipelineDispatchTest extends TestCase
         $attempt = function () use ($server, $data) {
             $report = new TrafficReportJob($server, $data, 'vless', strtotime(date('Y-m-d')));
             // Horizon 重试的是同一份 payload：uuid 不变
-            $report->setJob($this->queuedJob('77777777-7777-7777-7777-777777777777'));
-            $report->handle();
+            $this->runReport($report, '77777777-7777-7777-7777-777777777777');
         };
         try {
             $attempt();
@@ -250,6 +278,8 @@ class TrafficPipelineDispatchTest extends TestCase
         } catch (\RuntimeException) {
         }
         $this->assertSame(1000, DB::table('v2_user')->where('u', '>', 0)->count());
+        $this->assertSame(1000, DB::table('v2_stat_user')->count());
+        $this->assertSame(1, DB::table('v2_stat_server')->count());
         $attempt();
         // 重试成功之后 Horizon 不会再投递；即便再投一次也什么都不加
         $attempt();
@@ -260,7 +290,90 @@ class TrafficPipelineDispatchTest extends TestCase
         $this->assertSame([$expectU * 2, $expectD * 2], [(int) DB::table('v2_stat_user')->sum('u'), (int) DB::table('v2_stat_user')->sum('d')]);
         $stat = DB::table('v2_stat_server')->where('server_id', $node->id)->sole();
         $this->assertSame([$expectU, $expectD], [(int) $stat->u, (int) $stat->d]);
-        $this->assertSame(7, DB::table(JobReceipt::TABLE)->count());
+        $this->assertSame(3, DB::table(JobReceipt::TABLE)->count());
+    }
+
+    #[Test]
+    public function a_failure_in_the_stat_step_rolls_back_the_balance_update_of_the_same_chunk(): void
+    {
+        // 余额（v2_user）和统计（v2_stat_user）现在同一个事务：统计写不进去时余额也不能先记上，
+        // 否则重试会把这一块流量扣两遍。
+        $node = $this->node(1);
+        $data = $this->report(3);
+        $this->seedUsers($data);
+        $server = ['id' => $node->id, 'rate' => 1];
+        $attempt = fn () => $this->runReport(new TrafficReportJob($server, $data, 'vless', strtotime(date('Y-m-d'))), '12121212-1212-1212-1212-121212121212');
+
+        // 让统计表的任何语句在执行前报错（模拟死锁、锁等待超时），余额那条 UPDATE 这时已经执行过了
+        $broken = true;
+        DB::connection()->beforeExecuting(function (string $query) use (&$broken): void {
+            if ($broken && str_contains($query, 'v2_stat_user')) {
+                throw new \RuntimeException('lock wait timeout');
+            }
+        });
+        try {
+            $attempt();
+            $this->fail('the stat step should fail');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('lock wait timeout', $e->getMessage());
+        } finally {
+            $broken = false;
+        }
+        $this->assertSame(0, (int) DB::table('v2_user')->sum('u'));
+        $this->assertSame(0, DB::table(JobReceipt::TABLE)->count());
+
+        $attempt();
+        $this->assertSame([6, 12], [(int) DB::table('v2_user')->sum('u'), (int) DB::table('v2_user')->sum('d')]);
+        $this->assertSame([6, 12], [(int) DB::table('v2_stat_user')->sum('u'), (int) DB::table('v2_stat_user')->sum('d')]);
+        $this->assertSame(1, DB::table(JobReceipt::TABLE)->count());
+    }
+
+    #[Test]
+    public function a_batch_the_previous_release_already_counted_is_skipped_when_the_node_resends_it(): void
+    {
+        // 升级前：父任务把一块派成 TrafficFetchJob + StatUserJob，再派 StatServerJob，各记各的回执。
+        // 节点没拿到确认，升级后原样重发同一批（父键相同）：新代码凭 TrafficFetchJob 那行回执认出来，三张表都不再加。
+        $node = $this->node(1);
+        $data = $this->report(3);
+        $this->seedUsers($data);
+        $server = ['id' => $node->id, 'rate' => 1];
+        $parent = 'abababab-abab-abab-abab-abababababab';
+
+        $fetch = (new TrafficFetchJob($server, $data, 'vless', strtotime(date('Y-m-d'))))
+            ->withReceiptKey(TrafficReportJob::receiptKey($parent, 'traffic_fetch', 0));
+        $fetch->handle();
+        $userStat = (new StatUserJob($server, $data, 'vless'))
+            ->withReceiptKey(TrafficReportJob::receiptKey($parent, 'stat_user', 0));
+        $userStat->handle();
+        $serverStat = (new StatServerJob($server, [[6, 12]], 'vless'))
+            ->withReceiptKey(TrafficReportJob::receiptKey($parent, 'stat_server', 0));
+        $serverStat->handle();
+        $this->assertSame(3, DB::table(JobReceipt::TABLE)->count());
+
+        $this->runReport(new TrafficReportJob($server, $data, 'vless', strtotime(date('Y-m-d')), $parent), 'cdcdcdcd-cdcd-cdcd-cdcd-cdcdcdcdcdcd');
+
+        $this->assertSame([6, 12], [(int) DB::table('v2_user')->sum('u'), (int) DB::table('v2_user')->sum('d')]);
+        $this->assertSame([6, 12], [(int) DB::table('v2_stat_user')->sum('u'), (int) DB::table('v2_stat_user')->sum('d')]);
+        $this->assertSame([6, 12], [(int) DB::table('v2_stat_server')->sum('u'), (int) DB::table('v2_stat_server')->sum('d')]);
+        $this->assertSame(3, DB::table(JobReceipt::TABLE)->count());
+    }
+
+    #[Test]
+    public function a_resent_batch_is_counted_once_even_though_it_arrives_as_a_new_queue_job(): void
+    {
+        $node = $this->node(1);
+        $data = $this->report(3);
+        $this->seedUsers($data);
+        $server = ['id' => $node->id, 'rate' => 1];
+        $parent = 'efefefef-efef-efef-efef-efefefefefef';
+
+        $this->runReport(new TrafficReportJob($server, $data, 'vless', strtotime(date('Y-m-d')), $parent), '10101010-1010-1010-1010-101010101010');
+        $this->runReport(new TrafficReportJob($server, $data, 'vless', strtotime(date('Y-m-d')), $parent), '20202020-2020-2020-2020-202020202020');
+
+        $this->assertSame([6, 12], [(int) DB::table('v2_user')->sum('u'), (int) DB::table('v2_user')->sum('d')]);
+        $this->assertSame([6, 12], [(int) DB::table('v2_stat_user')->sum('u'), (int) DB::table('v2_stat_user')->sum('d')]);
+        $this->assertSame([6, 12], [(int) DB::table('v2_stat_server')->sum('u'), (int) DB::table('v2_stat_server')->sum('d')]);
+        $this->assertSame(1, DB::table(JobReceipt::TABLE)->count());
     }
 
     #[Test]

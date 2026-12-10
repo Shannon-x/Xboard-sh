@@ -52,10 +52,6 @@ class StatUserJob implements ShouldQueue
 
     public function handle(): void
     {
-        $recordAt = $this->recordType === 'm'
-            ? strtotime(date('Y-m-01'))
-            : strtotime(date('Y-m-d'));
-
         // MySQL 走批量路径：一次上报的整个 chunk 合并成 2~3 条语句，而不是每个用户一条。
         // 逐用户 UPDATE 时每条语句自成一个事务，binlog 里 408B 中有 272B（67%）是事务信封
         // （Anonymous_GTID + BEGIN + Table_map + Xid），真正的行变更只有 136B。
@@ -64,21 +60,32 @@ class StatUserJob implements ShouldQueue
         // StatServerJob 每次推送只写 1 行（312 事务/分钟），只有这里还是逐用户。
         // 批量路径是「先 UPDATE 已有行、再 upsert 新行」两条语句：第二条失败时第一条已经生效，
         // 裸重试会把那部分用户的统计加两遍。JobReceipt 把两条语句和回执放进同一个事务，重试才安全。
-        JobReceipt::applyOnce($this->job, 'stat_user', function () use ($recordAt) {
-            if (config('database.default') === 'mysql') {
-                $this->processChunk($recordAt);
-                return;
-            }
+        JobReceipt::applyOnce($this->job, 'stat_user', fn () => $this->apply(), $this->receiptKey);
+    }
 
-            foreach ($this->data as $uid => $v) {
-                try {
-                    $this->processUserStat($uid, $v, $recordAt);
-                } catch (\Exception $e) {
-                    Log::error('StatUserJob failed for user ' . $uid . ': ' . $e->getMessage());
-                    throw $e;
-                }
+    /**
+     * 把这一块用户的统计累加到 v2_stat_user。只管写库：事务和回执由调用方包（本任务的 handle()，
+     * 或把整次上报放进一个事务的 TrafficReportJob）。
+     */
+    public function apply(): void
+    {
+        $recordAt = $this->recordType === 'm'
+            ? strtotime(date('Y-m-01'))
+            : strtotime(date('Y-m-d'));
+
+        if (config('database.default') === 'mysql') {
+            $this->processChunk($recordAt);
+            return;
+        }
+
+        foreach ($this->data as $uid => $v) {
+            try {
+                $this->processUserStat($uid, $v, $recordAt);
+            } catch (\Exception $e) {
+                Log::error('StatUserJob failed for user ' . $uid . ': ' . $e->getMessage());
+                throw $e;
             }
-        }, $this->receiptKey);
+        }
     }
 
     /**

@@ -129,15 +129,13 @@ class UserService
     /**
      * 节点上报流量 → 落库任务。
      *
-     * 请求里只派发一个 TrafficReportJob，由它在 worker 里拆块派发下面三类任务，
-     * 这样派发失败时整份上报都不入账，不会一半记进去。
+     * 一次上报只入队一个 TrafficReportJob：入队失败时整份上报都不入账，不会一半记进去。
+     * 它在 worker 里每 1000 个用户一块、每块一个事务，累加 v2_user 的 u/d/t 和 v2_stat_user 当天按用户的
+     * 统计，第一块顺带写 v2_stat_server（当天按节点的统计，只要这次上报的总和）。原先每块还要再派
+     * TrafficFetchJob + StatUserJob 两个子任务、整次再派一个 StatServerJob，同一份明细在 Redis 里走四遍。
      *
-     * 每 1000 个用户一块派 TrafficFetchJob（累加 v2_user 的 u/d/t）和 StatUserJob（当天按用户的统计）；
-     * StatServerJob（当天按节点的统计）只需要这次上报的总和，整次上报派一个就够。原先它也按块派发、
-     * 每块都带整份明细到 worker 里再求和：任务数和 Redis 写入量平白多出 1/3。
-     *
-     * 派给 worker 的节点信息只留任务真正读取的 id 与 rate。Server::toArray() 带着 protocol_settings、
-     * tags、route_ids 等几 KB 配置，以前三个任务各复制一份进 Redis。倍率在 hook 之后取：
+     * 给 worker 的节点信息只留任务真正读取的 id 与 rate。Server::toArray() 带着 protocol_settings、
+     * tags、route_ids 等几 KB 配置，没必要进 Redis。倍率在 hook 之后取：
      * 分时倍率一类插件会在 traffic.process.before 里改写它。
      */
     /**

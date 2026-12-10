@@ -10,7 +10,7 @@ use Ramsey\Uuid\Uuid;
  *
  * Rust 节点给每份流量账本生成一个 128 位随机账本号（32 个十六进制字符），账本里每一批有递增的批次号。
  * 一批没拿到确认（超时、断线）时，节点原样重发同一个账本号 + 批次号，HTTP 和 WS 都一样。
- * 面板把这三样（加节点类型）算成 TrafficReportJob 的父键，子任务的回执键由父键决定
+ * 面板把这三样（加节点类型）算成 TrafficReportJob 的父键，每一块的回执键由父键决定
  * （见 TrafficReportJob::receiptKey），所以重发的那份到了 JobReceipt 就被认出来、不再记账。
  *
  * 不带这两个头的请求（Go 版 V2bX、旧版 Rust 节点）得到 null，走原来的路径，行为不变。

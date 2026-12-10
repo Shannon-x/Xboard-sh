@@ -184,8 +184,9 @@ class DeviceStateConsistencyTest extends TestCase
             ]);
 
             $service = $this->getMockBuilder(DeviceStateService::class)
-                ->onlyMethods(['getDeviceCounts'])
+                ->onlyMethods(['getDeviceCounts', 'takeDirtyUsers'])
                 ->getMock();
+            $service->method('takeDirtyUsers')->willReturn([]);
             $service->expects($this->once())
                 ->method('getDeviceCounts')
                 ->with([1, 2, 4])
@@ -199,6 +200,122 @@ class DeviceStateConsistencyTest extends TestCase
                 ->pluck('online_count', 'id')
                 ->mapWithKeys(fn ($count, $id) => [(int) $id => (int) $count])
                 ->all());
+        } finally {
+            Schema::dropIfExists('v2_user');
+            DB::setDefaultConnection($previousConnection);
+        }
+    }
+
+    #[Test]
+    public function a_device_report_only_marks_the_user_and_writes_nothing_to_the_database(): void
+    {
+        Redis::shouldReceive('sadd')->once()->with('user_devices:dirty', 20);
+        $queries = 0;
+        DB::listen(function () use (&$queries): void {
+            $queries++;
+        });
+
+        (new DeviceStateService())->notifyUpdate(20);
+
+        $this->assertSame(0, $queries);
+    }
+
+    #[Test]
+    public function marked_users_are_written_once_a_minute_with_one_statement_per_count(): void
+    {
+        $this->withOnlineSnapshotTable(function (): void {
+            DB::table('v2_user')->insert([
+                ['id' => 1, 'online_count' => 0, 'last_online_at' => null, 'created_at' => 0, 'updated_at' => 0],
+                ['id' => 2, 'online_count' => 0, 'last_online_at' => null, 'created_at' => 0, 'updated_at' => 0],
+                ['id' => 3, 'online_count' => 5, 'last_online_at' => now()->subDay(), 'created_at' => 0, 'updated_at' => 0],
+                ['id' => 4, 'online_count' => 0, 'last_online_at' => null, 'created_at' => 0, 'updated_at' => 0],
+            ]);
+
+            $service = $this->getMockBuilder(DeviceStateService::class)
+                ->onlyMethods(['getDeviceCounts', 'takeDirtyUsers'])
+                ->getMock();
+            $service->expects($this->once())->method('takeDirtyUsers')->willReturn([3, 1, 2]);
+            $service->expects($this->once())
+                ->method('getDeviceCounts')
+                ->with([3, 1, 2])
+                ->willReturn([1 => 2, 2 => 2, 3 => 0]);
+
+            $updates = 0;
+            DB::listen(function ($query) use (&$updates): void {
+                if (str_starts_with(strtolower($query->sql), 'update')) {
+                    $updates++;
+                }
+            });
+
+            $this->assertSame(3, $service->flushOnlineSnapshots());
+
+            $this->assertSame(2, $updates, '设备数相同的用户合成一条 UPDATE');
+            $rows = DB::table('v2_user')->orderBy('id')->get()->keyBy('id');
+            $this->assertSame([1 => 2, 2 => 2, 3 => 0, 4 => 0], $rows->map(fn ($row) => (int) $row->online_count)->all());
+            foreach ([1, 2, 3] as $id) {
+                $this->assertGreaterThanOrEqual(now()->subMinute()->toDateTimeString(), $rows[$id]->last_online_at);
+            }
+            $this->assertNull($rows[4]->last_online_at, '没上报过的用户不动');
+        });
+    }
+
+    #[Test]
+    public function a_failed_write_puts_the_batch_back_for_the_next_minute(): void
+    {
+        $service = $this->getMockBuilder(DeviceStateService::class)
+            ->onlyMethods(['getDeviceCounts', 'takeDirtyUsers', 'markDirty'])
+            ->getMock();
+        $service->method('takeDirtyUsers')->willReturn([7, 8]);
+        $service->method('getDeviceCounts')->willThrowException(new \RuntimeException('redis down'));
+        $service->expects($this->once())->method('markDirty')->with([7, 8]);
+
+        $this->expectException(\RuntimeException::class);
+        $service->flushOnlineSnapshots();
+    }
+
+    #[Test]
+    public function reconciliation_flushes_marked_users_before_scanning_for_expired_ones(): void
+    {
+        $this->withOnlineSnapshotTable(function (): void {
+            DB::table('v2_user')->insert([
+                // 刚上线：库里还是 0、上次在线是昨天，扫描条件扫不到他，只能靠待写集合
+                ['id' => 1, 'online_count' => 0, 'last_online_at' => now()->subDay(), 'created_at' => 0, 'updated_at' => 0],
+                // 设备记录已过期：没人再上报他，靠扫描归零
+                ['id' => 2, 'online_count' => 3, 'last_online_at' => now()->subDay(), 'created_at' => 0, 'updated_at' => 0],
+            ]);
+
+            $service = $this->getMockBuilder(DeviceStateService::class)
+                ->onlyMethods(['getDeviceCounts', 'takeDirtyUsers'])
+                ->getMock();
+            $service->method('takeDirtyUsers')->willReturn([1]);
+            $service->method('getDeviceCounts')->willReturnCallback(
+                fn (array $ids) => array_intersect_key([1 => 2, 2 => 0], array_flip($ids))
+            );
+
+            $this->assertSame(1, $service->reconcileOnlineCounts());
+
+            $this->assertSame([1 => 2, 2 => 0], DB::table('v2_user')->orderBy('id')->pluck('online_count', 'id')
+                ->mapWithKeys(fn ($count, $id) => [(int) $id => (int) $count])->all());
+        });
+    }
+
+    private function withOnlineSnapshotTable(\Closure $callback): void
+    {
+        $previousConnection = DB::getDefaultConnection();
+        DB::setDefaultConnection('sqlite');
+        config(['database.connections.sqlite.database' => ':memory:']);
+        DB::purge('sqlite');
+
+        Schema::create('v2_user', function (Blueprint $table): void {
+            $table->increments('id');
+            $table->integer('online_count')->nullable();
+            $table->timestamp('last_online_at')->nullable();
+            $table->integer('created_at')->nullable();
+            $table->integer('updated_at')->nullable();
+        });
+
+        try {
+            $callback();
         } finally {
             Schema::dropIfExists('v2_user');
             DB::setDefaultConnection($previousConnection);

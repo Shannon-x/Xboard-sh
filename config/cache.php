@@ -80,6 +80,13 @@ return [
             'driver' => 'octane'
         ],
 
+        // 节点用户名单的本机缓存（App\Support\NodeUserListCache）：放内存盘，不进 Redis、不落磁盘。
+        // 每个容器各存各的，代数和锁仍在 Redis；目录不可写时自动退回上面的默认 store
+        'node_users' => [
+            'driver' => env('NODE_USER_LIST_CACHE_DRIVER', 'file'),
+            'path' => env('NODE_USER_LIST_CACHE_PATH', '/dev/shm/xboard-node-users'),
+        ],
+
         'dynamodb' => [
             'driver' => 'dynamodb',
             'key' => env('AWS_ACCESS_KEY_ID'),

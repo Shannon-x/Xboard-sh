@@ -49,6 +49,21 @@ class StatServerJob implements ShouldQueue
 
     public function handle(): void
     {
+        try {
+            // 回执与累加同一事务：重试不会把同一次上报记两遍（见 JobReceipt）
+            JobReceipt::applyOnce($this->job, 'stat_server', fn () => $this->apply(), $this->receiptKey);
+        } catch (\Exception $e) {
+            Log::error('StatServerJob failed for server ' . $this->server['id'] . ': ' . $e->getMessage());
+            throw $e;
+        }
+    }
+
+    /**
+     * 把这次上报的总量累加到 v2_stat_server。只管写库：事务和回执由调用方包（本任务的 handle()，
+     * 或把整次上报放进一个事务的 TrafficReportJob）。
+     */
+    public function apply(): void
+    {
         $recordAt = $this->recordType === 'm'
             ? strtotime(date('Y-m-01'))
             : strtotime(date('Y-m-d'));
@@ -59,13 +74,7 @@ class StatServerJob implements ShouldQueue
             $d += $traffic[1];
         }
 
-        try {
-            // 回执与累加同一事务：重试不会把同一次上报记两遍（见 JobReceipt）
-            JobReceipt::applyOnce($this->job, 'stat_server', fn () => $this->processServerStat($u, $d, $recordAt), $this->receiptKey);
-        } catch (\Exception $e) {
-            Log::error('StatServerJob failed for server ' . $this->server['id'] . ': ' . $e->getMessage());
-            throw $e;
-        }
+        $this->processServerStat($u, $d, $recordAt);
     }
 
     protected function processServerStat(int $u, int $d, int $recordAt): void

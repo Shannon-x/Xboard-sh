@@ -9,6 +9,8 @@ services:
     depends_on:
       - redis
     network_mode: host
+    # 节点用户名单缓存放在容器的内存盘 /dev/shm（不进 Redis，见 docs/queue-and-scheduler.md）；Docker 默认只给 64 MB
+    shm_size: 256m
     command: php artisan octane:start --port=7001 --host=0.0.0.0
     restart: always
   horizon:
@@ -18,6 +20,7 @@ services:
       - ./:/www/
     restart: always
     network_mode: host
+    shm_size: 256m
     command: php artisan horizon
     depends_on:
       - redis
@@ -47,14 +50,17 @@ services:
       - ./:/www/
     restart: always
     network_mode: host
+    shm_size: 256m
     command: php artisan ws-server start
     depends_on:
       - redis
   redis:
     image: redis:7-alpine
-    # 开 AOF（appendfsync everysec）：只用 RDB 时重启会丢最近几分钟入队的任务（流量上报、补开通、邮件、告警）。
+    # 只开 AOF（appendfsync everysec）、不做 RDB 快照：只用 RDB 时重启会丢最近几分钟入队的任务（流量上报、补开通、
+    # 邮件、告警）；两样都开时 Redis 每分钟整份写一遍快照，一天能往 SSD 上写几百 GB。
     # 不要直接把 --appendonly yes 加到 redis-server 上重启已有数据的实例：没有 AOF 文件时 Redis 会以空库启动。
     # 这个脚本第一次先按 dump.rdb 加载、再在线开启 AOF，之后直接从 AOF 启动（见 docs/queue-and-scheduler.md）。
+    # 可调：REDIS_SAVE / REDIS_AOF_REWRITE_PERCENTAGE / REDIS_AOF_REWRITE_MIN_SIZE。
     command: ["sh", "/usr/local/bin/xboard-redis-start"]
     restart: unless-stopped
     stop_grace_period: 30s

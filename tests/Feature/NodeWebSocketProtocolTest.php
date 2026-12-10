@@ -282,9 +282,13 @@ class NodeWebSocketProtocolTest extends TestCase
         $legacy->__unserialize($data);
         $restored = unserialize(serialize($legacy));
         $this->assertNull((fn () => $this->parentKey)->call($restored));
+        $this->user(1);
+        Redis::shouldReceive('sadd')->andReturn(1);
         \Illuminate\Support\Facades\Queue::fake();
         $restored->handle();
-        \Illuminate\Support\Facades\Queue::assertPushed(\App\Jobs\TrafficFetchJob::class, 1);
+        // 新版在这一个任务里直接落库，不再派子任务
+        \Illuminate\Support\Facades\Queue::assertNothingPushed();
+        $this->assertSame([1, 1], [(int) DB::table('v2_user')->where('id', 1)->value('u'), (int) DB::table('v2_user')->where('id', 1)->value('d')]);
     }
 
     // ---- 下发：WS 与 HTTP 内容和 ETag 一致 ----

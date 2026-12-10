@@ -11,6 +11,7 @@ use App\Support\NodeUserListCache;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Tests\TestCase;
 
@@ -28,6 +29,8 @@ class NodeUserListCacheTest extends TestCase
         parent::setUp();
         config(['cache.stores.redis' => ['driver' => 'array']]);
         Cache::forgetDriver('redis');
+        config(['cache.stores.node_users' => ['driver' => 'array']]);
+        Cache::forgetDriver(NodeUserListCache::LOCAL_STORE);
         app()->forgetScopedInstances();
         Cache::flush();
         DB::listen(function ($query) {
@@ -119,6 +122,99 @@ class NodeUserListCacheTest extends TestCase
 
         $plan->update(['customization' => ['addon_groups' => [7 => ['mode' => 'included']]]]);
         $this->assertSame([$user->id], $this->ids($node));
+    }
+
+    public function test_lists_stay_out_of_the_shared_store(): void
+    {
+        $node = $this->node('Tokyo', [2, 1]);
+        $a = $this->user(1);
+        $this->assertSame([$a->id], $this->ids($node));
+
+        $generation = (int) Cache::get(NodeUserListCache::GENERATION_KEY);
+        $this->assertNull(Cache::get("node_user_list:{$generation}:1,2"), '名单不该写进默认 store（Redis）');
+        $local = Cache::store(NodeUserListCache::LOCAL_STORE)->get('node_user_list:1,2');
+        $this->assertSame($generation, $local['g']);
+        $this->assertSame(['id', 'uuid', 'speed_limit', 'device_limit'], $local['v']['c']);
+        $this->assertCount(1, $local['v']['r']);
+    }
+
+    public function test_cached_rows_come_back_in_the_same_shape(): void
+    {
+        $node = $this->node('Tokyo', [1]);
+        $a = $this->user(1, ['speed_limit' => 50, 'device_limit' => 3]);
+        $this->user(1);
+
+        $fresh = ServerService::getAvailableUsers($node);
+        $this->queries = 0;
+        $cached = ServerService::getAvailableUsers($node);
+        $this->assertSame(0, $this->queries);
+        $this->assertEquals($fresh->all(), $cached->all());
+        $row = $cached->firstWhere('id', $a->id);
+        $this->assertInstanceOf(\stdClass::class, $row);
+        $this->assertSame($a->uuid, $row->uuid);
+        $this->assertEquals(50, $row->speed_limit);
+        $this->assertEquals(3, $row->device_limit);
+    }
+
+    public function test_file_store_keeps_one_file_per_combination(): void
+    {
+        $dir = sys_get_temp_dir() . '/xboard-node-users-' . Str::random(8);
+        config(['cache.stores.node_users' => ['driver' => 'file', 'path' => $dir]]);
+        Cache::forgetDriver(NodeUserListCache::LOCAL_STORE);
+        try {
+            $node = $this->node('Tokyo', [1]);
+            $a = $this->user(1);
+            $this->assertSame([$a->id], $this->ids($node));
+            $this->queries = 0;
+            $this->assertSame([$a->id], $this->ids($node));
+            $this->assertSame(0, $this->queries, '第二次从本机文件读');
+
+            // 代数一变，同一个文件原地覆盖：旧一代的名单不会留在内存盘里占地方
+            $b = $this->user(1);
+            $this->assertSame([$a->id, $b->id], $this->ids($node));
+            $c = $this->user(1);
+            $this->assertSame([$a->id, $b->id, $c->id], $this->ids($node));
+            $files = iterator_to_array(new \RecursiveIteratorIterator(
+                new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS)
+            ));
+            $this->assertCount(1, $files);
+        } finally {
+            (new \Illuminate\Filesystem\Filesystem())->deleteDirectory($dir);
+        }
+    }
+
+    public function test_falls_back_to_the_shared_store_when_the_local_one_is_unusable(): void
+    {
+        // 目录建不出来（父路径是个文件）：相当于没有 /dev/shm 或内存盘写满
+        $blocker = tempnam(sys_get_temp_dir(), 'xb');
+        config(['cache.stores.node_users' => ['driver' => 'file', 'path' => $blocker . '/sub']]);
+        Cache::forgetDriver(NodeUserListCache::LOCAL_STORE);
+        Log::spy();
+        try {
+            $node = $this->node('Tokyo', [1]);
+            $a = $this->user(1);
+            $this->assertSame([$a->id], $this->ids($node));
+            $this->queries = 0;
+            $this->assertSame([$a->id], $this->ids($node));
+            $this->assertSame(0, $this->queries, '退回默认 store 后仍然只查一次库');
+
+            $b = $this->user(1);
+            $this->assertSame([$a->id, $b->id], $this->ids($node), '失效照常生效');
+            Log::shouldHaveReceived('warning')->atLeast()->once();
+        } finally {
+            @unlink($blocker);
+        }
+    }
+
+    public function test_an_entry_from_before_the_upgrade_is_ignored(): void
+    {
+        // 升级前的版本把整个 Collection 存在「带代数的键」里；新版本读到它当作没命中，重新查
+        $node = $this->node('Tokyo', [1]);
+        $a = $this->user(1);
+        $generation = (int) Cache::get(NodeUserListCache::GENERATION_KEY);
+        Cache::put("node_user_list:{$generation}:1", collect([(object) ['id' => 999999]]), 10);
+
+        $this->assertSame([$a->id], $this->ids($node));
     }
 
     public function test_zero_ttl_turns_the_cache_off(): void

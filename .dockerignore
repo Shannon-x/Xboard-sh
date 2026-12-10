@@ -34,4 +34,6 @@ storage/laravels-timer-process.pid
 
 /mail-relay
 /storage/mail-spool/*
-/tools/access-lake
+# access-lake 这个工具本身不进镜像；但它的服务对照表面板也要读（访问分析的「服务」排行，见 SiteClassifier）
+/tools/access-lake/*
+!/tools/access-lake/services.csv

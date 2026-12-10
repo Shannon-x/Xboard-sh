@@ -38,9 +38,19 @@ final class SiteClassifier
         $this->generic = array_fill_keys(self::GENERIC_SLD, true);
     }
 
+    /**
+     * 对照表在仓库里的位置。镜像里要有这个文件：`.dockerignore` 排除了 tools/access-lake 的其余内容、单独放行它，
+     * CI 构建出镜像后用 scripts/assert-bundled-data.php 核对（它曾经没被打进镜像，线上的服务排行全是未归类）。
+     */
     public static function servicesPath(): string
     {
         return base_path('tools/access-lake/services.csv');
+    }
+
+    /** 对照表里有多少条（站点和展开后的 /24）。0 = 文件没读到，所有站点都会是未归类 */
+    public function knownServices(): int
+    {
+        return count($this->services);
     }
 
     public function site(string $host): string

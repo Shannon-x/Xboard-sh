@@ -7,6 +7,8 @@ use App\Jobs\SendTelegramJob;
 use App\Models\AbuseAlert;
 use App\Models\Plan;
 use App\Services\Abuse\AbuseConfig;
+use App\Services\Abuse\AbuseRollupCheck;
+use App\Services\AccessStat\AccessStatRollup;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Bus;
@@ -259,18 +261,34 @@ class AbuseRefinementTest extends TestCase
         $this->assertSame('注册于 12-07 16:30，到现在 2 小时', AbuseAlert::where('user_id', 73)->sole()->detail['note']);
     }
 
-    public function test_several_accounts_behind_one_ip_are_alerted_from_the_daily_rollup(): void
+    public function test_related_accounts_behind_one_ip_are_alerted_once_as_a_group(): void
     {
-        foreach ([71, 72, 73] as $uid) {
-            $this->makeUser($uid);
+        $now = now()->getTimestamp();
+        $day = 86400;
+        // 7 是老用户，邀请了 8 和 39；71 没有邀请人，只比 39 晚注册 3 小时
+        DB::table('v2_user')->where('id', 7)->update(['created_at' => $now - 300 * $day]);
+        DB::table('v2_user')->where('id', 8)->update(['created_at' => $now - 40 * $day, 'invite_user_id' => 7]);
+        DB::table('v2_user')->where('id', 39)->update(['created_at' => $now - 20 * $day, 'invite_user_id' => 7]);
+        $this->makeUser(71, ['created_at' => $now - 20 * $day + 3 * 3600]);
+        // 同一个出口上互不相干的老用户（校园网、公司）：注册时间各不相同，没有邀请关系
+        foreach ([72 => 100, 73 => 200, 74 => 250] as $uid => $daysOld) {
+            $this->makeUser($uid, [], $daysOld);
         }
+        // 另一个 IP 上的三个号：75、76 是同一个人（不在这个 IP 上）邀请的，77 比 76 晚 10 分钟注册。三个，不到阈值
+        $this->makeUser(75, ['invite_user_id' => 900], 60);
+        $this->makeUser(76, ['invite_user_id' => 900, 'created_at' => $now - 5 * $day]);
+        $this->makeUser(77, ['created_at' => $now - 5 * $day + 600]);
+
         $rows = [];
-        // 四个账号都从同一个 IP 来；72、73 两个人共用另一个 IP（一家人，没到 4 个）
-        foreach ([7 => 5000, 8 => 4000, 39 => 3000, 71 => 2000] as $uid => $down) {
+        foreach ([7 => 5000, 8 => 4000, 39 => 3000, 71 => 2000, 72 => 9000, 73 => 8000, 74 => 7000] as $uid => $down) {
             $rows[] = $this->row($uid, 'example.com', 443, ['src' => '198.51.100.7', 'down' => $down]);
         }
-        foreach ([72, 73] as $uid) {
+        foreach ([75, 76, 77] as $uid) {
             $rows[] = $this->row($uid, 'example.com', 443, ['src' => '203.0.113.5']);
+        }
+        // 7、8、39 还一起出现在第三个 IP 上：是同一组小了一圈，不再记一条
+        foreach ([7, 8, 39] as $uid) {
+            $rows[] = $this->row($uid, 'example.net', 443, ['src' => '192.0.2.44']);
         }
         $this->upload($rows);
 
@@ -279,20 +297,31 @@ class AbuseRefinementTest extends TestCase
 
         $this->artisan_('access-log:rollup');
         $this->check();
-        $this->assertSame([
-            [7, 'multi', 'multi_accounts', 4, 4], [8, 'multi', 'multi_accounts', 4, 4],
-            [39, 'multi', 'multi_accounts', 4, 4], [71, 'multi', 'multi_accounts', 4, 4],
-        ], $this->alerts());
-        $alert = AbuseAlert::where('user_id', 8)->sole();
+        // 七个账号在同一个 IP 上，只有互相有关系的那四个算一组，记在邀请人 7 上
+        $this->assertSame([[7, 'multi', 'multi_accounts', 4, 4]], $this->alerts());
+        $alert = AbuseAlert::sole();
         $this->assertSame(['198.51.100.7' => 4], $alert->detail['sources']);
-        $this->assertSame('同一个 IP 上的其它账号：#7、#39、#71', $alert->detail['note']);
+        $this->assertSame('同一个 IP 上和它有关联的账号：#8（它邀请的）、#39（它邀请的）、#71（和 #39 注册只差 3 小时）', $alert->detail['note']);
         $this->assertSame('2026-12-07', (string) $alert->dt);
 
         // 同一份汇总不重复判
         $this->check();
-        $this->assertSame([4, 1], [AbuseAlert::count(), AbuseAlert::where('user_id', 8)->sole()->hits]);
+        $this->assertSame([1, 1], [AbuseAlert::count(), $alert->fresh()->hits]);
 
-        // 按套餐放宽：7 的套餐 10 个账号才算。清掉预警、汇总有了新批次后重新判
+        // 阈值调到 3：另一个 IP 上那三个也够了，记在最早注册的 75 上
+        admin_setting(['abuse_multi_accounts' => 3]);
+        AbuseAlert::query()->delete();
+        $this->travel(20)->minutes();
+        $this->upload([$this->row(7, 'example.org', 443, ['src' => '198.51.100.7'])]);
+        $this->artisan_('access-log:rollup');
+        $this->check();
+        $this->assertSame([[7, 'multi', 'multi_accounts', 4, 3], [75, 'multi', 'multi_accounts', 3, 3]], $this->alerts());
+        $this->assertSame(
+            '同一个 IP 上和它有关联的账号：#76（邀请人同为 #900）、#77（和 #76 注册只差 10 分钟）',
+            AbuseAlert::where('user_id', 75)->sole()->detail['note']
+        );
+
+        // 按套餐放宽：7 的套餐 10 个账号才算
         $family = $this->plan('家庭');
         DB::table('v2_user')->where('id', 7)->update(['plan_id' => $family->id]);
         admin_setting(['abuse_plan_overrides' => [['plan_id' => $family->id, 'metric' => 'multi_accounts', 'value' => 10]]]);
@@ -301,7 +330,33 @@ class AbuseRefinementTest extends TestCase
         $this->upload([$this->row(7, 'example.org', 443, ['src' => '198.51.100.7'])]);
         $this->artisan_('access-log:rollup');
         $this->check();
-        $this->assertSame([8, 39, 71], AbuseAlert::orderBy('user_id')->pluck('user_id')->all());
+        $this->assertSame([75], AbuseAlert::orderBy('user_id')->pluck('user_id')->all());
+    }
+
+    public function test_accounts_are_grouped_by_invitation_and_by_registering_close_together(): void
+    {
+        $day = 86400;
+        // 账号 => [注册时间, 邀请人]
+        $accounts = [
+            1 => [1000 * $day, 0],
+            2 => [1100 * $day, 1],              // 1 邀请的
+            3 => [1200 * $day, 1],              // 1 邀请的
+            4 => [1300 * $day, 50],             // 和 5 同一个邀请人（#50 不在这个 IP 上）
+            5 => [1400 * $day, 50],
+            6 => [1500 * $day, 0],              // 6、7、8 一个接一个注册，首尾相差超过一天也连成一串
+            7 => [1500 * $day + 20 * 3600, 0],
+            8 => [1500 * $day + 40 * 3600, 0],
+            9 => [1700 * $day, 0],              // 谁也不挨着
+            10 => [1800 * $day, 9999],          // 邀请人不在这里，也没有同门
+        ];
+        $this->assertSame(
+            [[1, 2, 3], [4, 5], [6, 7, 8]],
+            AbuseRollupCheck::relatedGroups(array_keys($accounts), $accounts)
+        );
+        // 刚好一天算，多一秒不算
+        $edge = [1 => [0, 0], 2 => [AbuseRollupCheck::REGISTERED_WITHIN, 0], 3 => [2 * AbuseRollupCheck::REGISTERED_WITHIN + 1, 0]];
+        $this->assertSame([[1, 2]], AbuseRollupCheck::relatedGroups([1, 2, 3], $edge));
+        $this->assertSame([], AbuseRollupCheck::relatedGroups([9, 10], $accounts));
     }
 
     public function test_an_account_busy_around_the_clock_for_days_is_alerted_as_a_bot(): void
@@ -333,7 +388,7 @@ class AbuseRefinementTest extends TestCase
         $this->assertSame(0, AbuseAlert::count(), '昨天还没汇总完，先不判');
 
         DB::table('v2_access_stat_rollup')->insert([
-            'dt' => '2026-12-06', 'files' => 0, 'max_file_id' => 0, 'records' => 0, 'unreadable' => 0, 'version' => 1, 'took_ms' => 1, 'rolled_at' => now()->getTimestamp(),
+            'dt' => '2026-12-06', 'files' => 0, 'max_file_id' => 0, 'records' => 0, 'unreadable' => 0, 'version' => AccessStatRollup::VERSION, 'took_ms' => 1, 'rolled_at' => now()->getTimestamp(),
         ]);
         $this->check();
 

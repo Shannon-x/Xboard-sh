@@ -218,12 +218,16 @@ return [
     | persist the recent and failed jobs. Typically, recent jobs are kept
     | for one hour while all failed jobs are stored for an entire week.
     |
+    | 已完成的任务只留 10 分钟（HORIZON_TRIM_MINUTES）。每条记录带着整份任务内容，流量上报一秒几十个，
+    | 留一小时就是十几万条、几百 MB 常驻在 Redis 里：生产实测 Redis 九成的内存是它，AOF 每次整份重写
+    | 都要把它们再写一遍磁盘。失败任务照旧留 7 天，排队中的仍按 60 分钟算，监控和告警读的是失败任务与指标，不受影响。
+    |
     */
 
     'trim' => [
-        'recent' => 60,
+        'recent' => max(1, (int) env('HORIZON_TRIM_MINUTES', 10)),
         'pending' => 60,
-        'completed' => 60,
+        'completed' => max(1, (int) env('HORIZON_TRIM_MINUTES', 10)),
         'recent_failed' => 10080,
         'failed' => 10080,
         'monitored' => 10080,

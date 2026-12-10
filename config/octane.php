@@ -1,5 +1,7 @@
 <?php
 
+use App\Listeners\Octane\BeatWorkerHeartbeat;
+use App\Support\OctaneWorkerGuard;
 use Laravel\Octane\Contracts\OperationTerminated;
 use Laravel\Octane\Events\RequestHandled;
 use Laravel\Octane\Events\RequestReceived;
@@ -65,12 +67,14 @@ return [
         WorkerStarting::class => [
             EnsureUploadedFilesAreValid::class,
             EnsureUploadedFilesCanBeMoved::class,
+            BeatWorkerHeartbeat::class,
         ],
 
         RequestReceived::class => [
             ...Octane::prepareApplicationForNextOperation(),
             ...Octane::prepareApplicationForNextRequest(),
-            //
+            // 写心跳并巡查：换掉内存超限后只回 503 的 worker（App\Support\OctaneWorkerGuard）
+            BeatWorkerHeartbeat::class,
         ],
 
         RequestHandled::class => [
@@ -79,6 +83,7 @@ return [
 
         RequestTerminated::class => [
             FlushUploadedFiles::class,
+            BeatWorkerHeartbeat::class,
         ],
 
         TaskReceived::class => [
@@ -175,6 +180,11 @@ return [
         'example:1000' => [
             'name' => 'string:1000',
             'votes' => 'int',
+        ],
+        // 每个 worker 的心跳（worker 编号 → pid、最近一次处理请求的时间），OctaneWorkerGuard 用它找出坏掉的 worker
+        OctaneWorkerGuard::TABLE . ':512' => [
+            'pid' => 'int',
+            'at' => 'int',
         ],
     ],
 

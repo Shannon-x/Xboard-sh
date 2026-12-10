@@ -259,7 +259,7 @@ $R config set auto-aof-rewrite-min-size 256mb
 要到请求收尾才清掉的状态，而 Swoole 常驻进程没有「请求收尾」，于是之后派给它的每个请求，Swoole 调 PHP 回调都直接失败，
 由 Swoole 自己回一个没有任何头和正文的 `HTTP/1.1 503 Service Unavailable`。不执行 PHP，所以 `laravel.log`、
 `swoole_http.log` 里什么都没有；Octane 的 60 秒超时清理也不管它（请求瞬间就结束了）。每超限一次就多一个坏进程，
-48 个 worker 里坏 7 个就是约七分之一的请求 503，直到容器重启。
+48 个 worker 里坏 7 个就是约七分之一的请求 503，直到容器重启（现在有自动替换，见下）。
 
 2026-12-10 的经过：收款码识别（`RefundQrScanner`）处理大图时超过 128M。13:20 起陆续出现坏进程（14:13 换镜像时
 顺带清掉过一次），14:44～14:51 同一位用户反复重试又攒出 7 个，到 15:36 重启前约七分之一的请求 503：
@@ -273,6 +273,14 @@ $R config set auto-aof-rewrite-min-size 256mb
   超限那一刻会打出 `Allowed memory size of … exhausted` 和文件、行号。
 
 怎么处理：`docker compose up -d --no-deps --force-recreate web`（约 1 秒）清掉坏进程；然后修那段吃内存的代码。
+
+自动替换（`App\Support\OctaneWorkerGuard`）：坏进程自己跑不了 PHP，只能由别的进程发现。每个 worker 在请求前后把
+「pid、时间」写进 Swoole 共享表 `worker_heartbeat`（`config/octane.php` 的 `tables`），正常的 worker 每 10 秒顺手巡查一次：
+过半 worker 的心跳在 20 秒内（说明流量足够轮到每个 worker），而某个 worker 已经 120 秒没动静、状态又是空闲，就 SIGKILL 掉它，
+管理进程会重新拉起一个；同时写一条 warning 日志（`[octane-worker-guard]`）并给管理员推一条 Telegram（30 分钟内不重复）。
+所以以后再有请求内存超限，影响是「约两分钟内 1/48 的请求 503」，不再是一直坏到有人重启。流量很小、轮转不过来时不判断。
+不用 Octane 的 tick 做这件事：tick 的定时器挂在 0 号 worker 上，0 号自己坏了就没有 tick 了。
+在临时容器里实测过（线上镜像，4 个 worker，故意让 0 号内存超限）：之后四分之一的请求 503，正好 120 秒后被 2 号换掉，503 消失。
 
 怎么避免：已知吃内存的地方用 `App\Support\MemoryLimit::atLeast()` 先把上限抬够、做完改回去（Octane 里 `ini_set`
 不随请求结束复原），并且尽量把用量本身压下来；不要指望「超了报个错、这次请求失败」。

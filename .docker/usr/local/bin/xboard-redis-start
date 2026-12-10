@@ -8,9 +8,20 @@
 # 没有 AOF 就以空库启动（Redis 7 实测），队列、缓存、Horizon 数据全丢。所以第一次先按 RDB 起，
 # 加载完再在线 CONFIG SET appendonly yes，由 Redis 把内存里的数据写成 AOF；之后的重启直接带 AOF 启动。
 #
+# 只留 AOF，不再同时做 RDB 快照。两样一起开时，队列和 Horizon 的写入量轻松过 save 60 10000 这条线，
+# Redis 每分钟把整份数据写一遍 dump.rdb，AOF 每涨一倍又整份重写一遍：生产上 600MB 内存的实例按白天的速率
+# 一天往盘上写约 0.8TB，其中七成是这两样反复整份落盘（2026-12-10 实测，11 天 15,595 次快照、3,075 次重写）。AOF 重启最多
+# 丢 1 秒，比快照可靠，快照留着没有用处；AOF 重写的门槛也从「涨一倍」放宽到「涨十倍」，整份重写的量压到
+# 增量的一成左右。
+#
 # 用法：xboard-redis-start [其他 redis-server 参数…]，数据目录取 REDIS_DATA_DIR（默认 /data）。
+# 可调的环境变量：
+#   REDIS_SAVE                    RDB 快照规则，默认空 = 不做快照；确实要留一份 dump.rdb 时写成 "3600 1" 这样
+#   REDIS_AOF_REWRITE_PERCENTAGE  AOF 比上次重写后涨了百分之多少才重写，默认 1000
+#   REDIS_AOF_REWRITE_MIN_SIZE    AOF 小于这个大小不重写，默认 256mb
 DATA_DIR="${REDIS_DATA_DIR:-/data}"
 SOCK="${REDIS_SOCKET:-$DATA_DIR/redis.sock}"
+SAVE="${REDIS_SAVE:-}"
 
 # 官方 redis 镜像的入口只在命令是 redis-server 时才降权；用这个脚本当命令时自己降到 redis 用户
 if [ "$(id -u)" = "0" ] && command -v su-exec >/dev/null 2>&1 && id redis >/dev/null 2>&1; then
@@ -18,7 +29,9 @@ if [ "$(id -u)" = "0" ] && command -v su-exec >/dev/null 2>&1 && id redis >/dev/
     exec su-exec redis sh "$0" "$@"
 fi
 
-set -- --dir "$DATA_DIR" --unixsocket "$SOCK" --unixsocketperm 777 --appendfsync everysec "$@"
+set -- --dir "$DATA_DIR" --unixsocket "$SOCK" --unixsocketperm 777 --appendfsync everysec \
+    --auto-aof-rewrite-percentage "${REDIS_AOF_REWRITE_PERCENTAGE:-1000}" \
+    --auto-aof-rewrite-min-size "${REDIS_AOF_REWRITE_MIN_SIZE:-256mb}" "$@"
 
 # AOF 可用 = appendonlydir 里有 manifest（或老版本单文件 appendonly.aof）。只看目录不够：CONFIG SET appendonly yes
 # 时 Redis 先建目录，第一次 AOF 重写完成才写 manifest；这期间被杀，目录在、manifest 没有，带 --appendonly yes
@@ -45,6 +58,20 @@ if [ -f "$DATA_DIR/dump.rdb" ] && ! aof_ready; then
     done
     if redis-cli -s "$SOCK" config set appendonly yes >/dev/null; then
         echo "[redis-start] 已开启 AOF，下次启动直接从 AOF 加载"
+        # 这一段一直带着默认的快照规则：AOF 还没写完就被杀时，数据仍在 dump.rdb 里。
+        # 等第一次 AOF 重写完成（manifest 落盘）再把快照关掉，之后只靠 AOF
+        (
+            i=0
+            while [ "$i" -lt 3600 ] && kill -0 "$pid" 2>/dev/null; do
+                if aof_ready && redis-cli -s "$SOCK" info persistence 2>/dev/null | grep -q '^aof_rewrite_in_progress:0'; then
+                    redis-cli -s "$SOCK" config set save "$SAVE" >/dev/null 2>&1 \
+                        && echo "[redis-start] AOF 已写完，RDB 快照规则改为「${SAVE:-不做快照}」"
+                    break
+                fi
+                i=$((i + 1))
+                sleep 1
+            done
+        ) &
     else
         echo "[redis-start] 开启 AOF 失败，本次继续只用 RDB"
     fi
@@ -58,4 +85,4 @@ if [ -f "$DATA_DIR/dump.rdb" ] && ! aof_ready; then
     exit "$status"
 fi
 
-exec redis-server "$@" --appendonly yes
+exec redis-server "$@" --appendonly yes --save "$SAVE"

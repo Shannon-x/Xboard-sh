@@ -16,6 +16,7 @@ use App\Services\PaymentEnforcement;
  *
  * 群是发给支付商的：套餐、用量、用户邮箱、退款原因、拒绝理由、佣金这些都属于自己的业务信息，
  * 不在卡片上显示还不够，这里干脆不下发给机器人，免得哪天机器人改了排版又带出去。
+ * 唯一的例外是群里退回时的理由（bounce_reason）：那是群里的人自己选的、自己写的，本来就在群里。
  */
 final class RefundPresenter
 {
@@ -146,6 +147,15 @@ final class RefundPresenter
                 'confirmed_by' => $meta['withdraw']['confirmed_by'] ?? null,
                 'confirmed_at' => isset($meta['withdraw']['confirmed_at']) ? (int) $meta['withdraw']['confirmed_at'] : null,
             ], fn ($v) => $v !== null) : null,
+            // 支付商在群里退回的：from 是退回前那一步，by / tg_id / at 是谁、什么时候点的；理由就是 reject_reason
+            'bounce' => isset($meta['bounce']) && is_array($meta['bounce']) ? array_filter([
+                'from' => $meta['bounce']['from'] ?? null,
+                'by' => $meta['bounce']['by'] ?? null,
+                'tg_id' => isset($meta['bounce']['tg_id']) ? (int) $meta['bounce']['tg_id'] : null,
+                'at' => isset($meta['bounce']['at']) ? (int) $meta['bounce']['at'] : null,
+            ], fn ($v) => $v !== null) : null,
+            // 这张是重新申请的：上一张（退款单号）因收款码无效被拒绝或被支付商退回
+            'resubmit_of' => isset($meta['resubmit_of']) ? (string) $meta['resubmit_of'] : null,
             'gateway_refund_no' => $refund->gateway_refund_no,
             // 这笔付款在网关核验里的结论：退款前先看一眼，异常的不要退
             'payment_check' => $verification ? [
@@ -181,7 +191,8 @@ final class RefundPresenter
      * 机器人发到群里的卡片：只有支付商退款用得上的付款信息，和用户上传的收款码。
      *
      * 没有套餐、周期、用量、用户、退款原因、拒绝理由、佣金、核验结论；时间线也只留动作和处理人
-     * （申请那一条的操作人是用户邮箱，这里去掉）。
+     * （申请那一条的操作人是用户邮箱，这里去掉）。商户在后台拒绝的理由不下发；群里退回的理由是群里的人
+     * 自己选的、自己写的，随卡片带回去（bounce_reason），卡片上写明为什么退回的。
      */
     public static function groupCard(RefundRequest $refund): array
     {
@@ -198,7 +209,7 @@ final class RefundPresenter
                 continue;
             }
             // withdraw_requested 是商户在后台发起的撤回：只说「商户要撤回」，不带后台账号
-            $staff = in_array($action, ['claimed', 'released', 'refunded', 'withdraw_confirmed'], true);
+            $staff = in_array($action, ['claimed', 'released', 'refunded', 'withdraw_confirmed', 'bounced'], true);
             $timeline[] = array_filter([
                 'at' => (int) ($entry['at'] ?? 0),
                 'action' => $action,
@@ -233,6 +244,10 @@ final class RefundPresenter
             'gateway_refund_no' => $refund->gateway_refund_no,
             // 这张单在群里被撤回过（旧卡片停在「已撤回 · 不用退款」），商户又撤回了拒绝：现在这张是重新发出来的
             'reissued' => !empty($meta['reissued_at']),
+            // 用户重新申请的：同一张订单上一张退款单被退回 / 因收款码无效被拒绝过，这张带的是新传的收款码
+            'resubmitted' => !empty($meta['resubmit_of']),
+            // 在群里被退回的单：退回时选的 / 写的理由（不是在群里退回的一律 null，商户的拒绝理由不进群）
+            'bounce_reason' => $refund->bouncedInGroup() ? (string) $refund->reject_reason : null,
             'timeline' => $timeline,
             'card_version' => (int) $refund->card_version,
             'tg_chat_id' => $refund->tg_chat_id ? (int) $refund->tg_chat_id : null,

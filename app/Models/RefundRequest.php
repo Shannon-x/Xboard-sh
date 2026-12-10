@@ -69,7 +69,7 @@ class RefundRequest extends Model
     public const STATUS_PROCESSING = 'processing';   // 已认领，正在退款
     public const STATUS_WITHDRAWING = 'withdrawing'; // 商户在后台拒绝了已交给群的单：等支付商在群里确认没退过（期间仍冻结）
     public const STATUS_REFUNDED = 'refunded';       // 已退款（终态）
-    public const STATUS_REJECTED = 'rejected';       // 已拒绝（终态，套餐已恢复）
+    public const STATUS_REJECTED = 'rejected';       // 已拒绝（终态，套餐已恢复）。支付商在群里退回的也是它（meta.bounce 记着是谁）
     public const STATUS_CANCELLED = 'cancelled';     // 用户撤销（终态，套餐已恢复）
 
     public const STATUSES = [
@@ -115,8 +115,24 @@ class RefundRequest extends Model
      */
     public const REJECT_QR_INVALID = 'qr_invalid';
 
-    /** 拒绝后允许用户就同一张订单重新申请的理由 */
-    public const RESUBMIT_CODES = [self::REJECT_QR_INVALID];
+    /**
+     * 群里退回时自己写的理由：支付商（或群里别的处理人员）这笔退不了，在卡片上点「退回」写明为什么。
+     * 只从机器人进来（RefundService::bounce），后台拒绝时没有这一项。
+     */
+    public const REJECT_BOUNCED = 'bounced';
+
+    /**
+     * 群里点「退回」时可选的理由 => 给用户看的文案；bounced = 自己写（必填）。
+     * 群里退回的都是「这笔钱打不出去」，用户换一张收款码就能再申请，所以这几个理由都在 RESUBMIT_CODES 里。
+     */
+    public const BOUNCE_CODES = [
+        self::REJECT_QR_INVALID => self::REJECT_CODES[self::REJECT_QR_INVALID],
+        'qr_unpayable' => '支付渠道按您上传的收款码转账没有成功（收款码可能已经失效，或收款账户暂时收不了款）',
+        self::REJECT_BOUNCED => '',
+    ];
+
+    /** 拒绝后允许用户就同一张订单重新申请的理由（后台的「收款码无效」，以及群里退回的全部理由） */
+    public const RESUBMIT_CODES = [self::REJECT_QR_INVALID, 'qr_unpayable', self::REJECT_BOUNCED];
 
     /** 后台拒绝时可以改写预设文案的理由（custom 本来就是自己写）：收款码无效时常要说清楚传的是什么图 */
     public const EDITABLE_REJECT_CODES = [self::REJECT_QR_INVALID];
@@ -191,7 +207,7 @@ class RefundRequest extends Model
         return $this->locked_at !== null || time() >= (int) $this->cancel_until;
     }
 
-    /** 这张单被拒绝了、但拒绝理由允许用户就同一张订单重新申请（收款码无效） */
+    /** 这张单被拒绝了、但拒绝理由允许用户就同一张订单重新申请（收款码无效、支付商在群里退回） */
     public function allowsResubmit(): bool
     {
         return $this->status === self::STATUS_REJECTED && in_array($this->reject_code, self::RESUBMIT_CODES, true);
@@ -228,6 +244,12 @@ class RefundRequest extends Model
     public function visibleToGroup(): bool
     {
         return (int) $this->amount_cash > 0 && $this->locked_at !== null;
+    }
+
+    /** 这张单是不是在群里被退回的（不是商户在后台拒绝的）：卡片上可以把理由写出来，那本来就是群里的人写的 */
+    public function bouncedInGroup(): bool
+    {
+        return $this->status === self::STATUS_REJECTED && is_array(((array) ($this->meta ?? []))['bounce'] ?? null);
     }
 
     /** 该用户有没有还在处理中的退款单（期间不能下新单） */

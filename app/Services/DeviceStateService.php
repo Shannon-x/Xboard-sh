@@ -12,7 +12,8 @@ class DeviceStateService
     private const PREFIX = 'user_devices:';
     private const NODE_INDEX_PREFIX = 'user_devices:node:'; // 反向索引：{nodeId} -> SET<userId>
     private const TTL = 300;                     // device state ttl
-    private const DB_THROTTLE = 10;             // update db throttle
+    /** 设备数可能变了、等着写进 v2_user 的用户：SET<userId>，见 notifyUpdate / flushOnlineSnapshots */
+    private const DIRTY_KEY = 'user_devices:dirty';
 
     /**
      * 批量设置设备
@@ -246,6 +247,8 @@ class DeviceStateService
     public function reconcileOnlineCounts(int $chunkSize = 500): int
     {
         $chunkSize = max(1, min($chunkSize, 5000));
+        // 先把这一分钟里上报过设备的用户批量写进去（notifyUpdate 只做了记号），再扫过期的
+        $this->flushOnlineSnapshots();
         $updated = 0;
         $recentThreshold = now()->subSeconds(self::TTL + 60);
 
@@ -468,29 +471,97 @@ class DeviceStateService
     }
 
     /**
-     * notify update (throttle control)
+     * 记一笔「这个用户的在线设备数可能变了」，由每分钟的 reconcileOnlineCounts 统一写进 v2_user。
      *
-     * 历史实现把 setnx 节流块整段注释掉了，每次 alive/WebSocket report 都同步 UPDATE v2_user。
-     * 100 节点 × 5k 用户 × 60s 心跳 ≈ 500k UPDATE/min 全部命中 v2_user 主键写锁。
-     *
-     * 这里恢复 self::DB_THROTTLE 秒的节流。online_count / last_online_at 不是秒级精度字段，
-     * 10s 滑窗对前端展示无可观察差异，但 SQL 写入量降一个数量级。
+     * 原先这里直接 UPDATE v2_user（10 秒节流）：每个在线用户每次上报一条单行 UPDATE、各自一个事务。
+     * 生产实测 MySQL 每秒约 140 笔提交里有 100 笔是它，每笔都带一次 redo 落盘和一条 binlog。
+     * online_count / last_online_at 只给后台展示和滥用预警看，晚一分钟没有可观察的差别
+     * （设备数限制读的是 Redis 里的实时数据，不经过这两列），所以改成攒着、一分钟批量写一次。
+     * 集合里已经有这个用户时 SADD 不改数据，也就不进 AOF。
      */
     public function notifyUpdate(int $userId): void
     {
-        $dbThrottleKey = "device:db_throttle:{$userId}";
+        if ($userId > 0) {
+            Redis::sadd(self::DIRTY_KEY, $userId);
+        }
+    }
 
-        // setnx 返回 1 = 第一次拿锁；返回 0 = 节流窗内已经被人 update 过了，跳过
-        if (!Redis::setnx($dbThrottleKey, 1)) {
+    /**
+     * 把攒下的用户一次写进 v2_user：按设备数分组，每个数值一条 UPDATE。
+     *
+     * 写库失败时把这一批放回集合，下一分钟再试；进程被杀丢掉的那一批，用户还在线的话
+     * 下一次上报（几十秒内）会重新记上，已经下线的由 reconcileOnlineCounts 的扫描归零。
+     *
+     * @return int 写入的用户数
+     */
+    public function flushOnlineSnapshots(int $chunkSize = 1000): int
+    {
+        $chunkSize = max(1, min($chunkSize, 5000));
+        $flushed = 0;
+        // 上限 200 轮：集合里最多是全部用户，正常一两轮就空了；不让一次调用无限跑下去
+        for ($round = 0; $round < 200; $round++) {
+            $userIds = $this->takeDirtyUsers($chunkSize);
+            if ($userIds === []) {
+                break;
+            }
+            try {
+                $counts = $this->getDeviceCounts($userIds);
+                $idsByCount = [];
+                foreach ($userIds as $userId) {
+                    $idsByCount[(int) ($counts[$userId] ?? 0)][] = $userId;
+                }
+                $now = now();
+                foreach ($idsByCount as $count => $ids) {
+                    // 按主键升序加锁，和流量入账（TrafficReportJob）的顺序一致
+                    sort($ids);
+                    User::query()
+                        ->whereKey($ids)
+                        ->update(['online_count' => (int) $count, 'last_online_at' => $now]);
+                }
+            } catch (\Throwable $e) {
+                $this->markDirty($userIds);
+                throw $e;
+            }
+            $flushed += count($userIds);
+            if (count($userIds) < $chunkSize) {
+                break;
+            }
+        }
+
+        return $flushed;
+    }
+
+    /**
+     * 从待写集合里取走一批用户 id。
+     *
+     * @return int[]
+     */
+    protected function takeDirtyUsers(int $limit): array
+    {
+        $members = Redis::spop(self::DIRTY_KEY, $limit);
+        // 集合为空时 phpredis 返回 false；个别版本只取到一个成员时返回标量
+        if (is_string($members)) {
+            $members = [$members];
+        } elseif (!is_array($members)) {
+            $members = [];
+        }
+
+        return array_values(array_unique(array_filter(
+            array_map('intval', $members),
+            fn (int $userId) => $userId > 0
+        )));
+    }
+
+    /** @param int[] $userIds */
+    protected function markDirty(array $userIds): void
+    {
+        if ($userIds === []) {
             return;
         }
-        Redis::expire($dbThrottleKey, self::DB_THROTTLE);
-
-        User::query()
-            ->whereKey($userId)
-            ->update([
-                'online_count' => $this->getDeviceCount($userId),
-                'last_online_at' => now(),
-            ]);
+        try {
+            Redis::sadd(self::DIRTY_KEY, ...$userIds);
+        } catch (\Throwable) {
+            // Redis 也不通：放不回去就算了，见 flushOnlineSnapshots 的说明
+        }
     }
 }

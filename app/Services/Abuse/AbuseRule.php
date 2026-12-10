@@ -62,7 +62,7 @@ final class AbuseRule
         'share_devices' => [self::SHARE, 'now', '同时在线的来源网段超出设备上限', '个', 2],
         'traffic_new' => [self::TRAFFIC, 'day', '注册不久的账号单日流量', 'GB', 20],
         'watch_hits' => [self::WATCH, 'hour', '一小时内访问名单里的网站', '次', 1],
-        'multi_accounts' => [self::MULTI, 'day', '同一个来源 IP 一天里登过的账号', '个', 4],
+        'multi_accounts' => [self::MULTI, 'day', '同一个来源 IP 上互相关联的账号（有邀请关系，或注册相差不到一天）', '个', 4],
         'bot_hours' => [self::BOT, 'day', '连续几天、每天流量超过门槛的小时数', '小时', 20],
     ];
 

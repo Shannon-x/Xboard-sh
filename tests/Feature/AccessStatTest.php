@@ -10,6 +10,7 @@ use App\Services\AccessStat\SiteClassifier;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Laravel\Sanctum\Sanctum;
 use Tests\Support\AccessLogHarness;
 use Tests\TestCase;
@@ -231,6 +232,61 @@ class AccessStatTest extends TestCase
         // 指定日期补算：没有新批次也重算，结果不变
         $this->assertStringContainsString(self::DT . '：3 个批次，11 行', $this->artisan_('access-log:rollup', ['--date' => self::DT]));
         $this->assertSame(10, (int) DB::table('v2_access_stat_day')->where(['dt' => self::DT, 'node_type' => ''])->value('conns'));
+    }
+
+    public function test_a_slow_day_is_recomputed_less_often_the_longer_it_takes(): void
+    {
+        $this->sample();
+        $this->artisan_('access-log:rollup');
+        // 当天的数据多了：上一次重算用了 5 分钟。之后又来了新批次
+        DB::table('v2_access_stat_rollup')->where('dt', self::DT)->update(['took_ms' => 300_000]);
+        $this->upload([$this->row(39, 'music.youtube.com', 443, ['up' => 10, 'down' => 90])]);
+        $rollup = app(AccessStatRollup::class);
+
+        // 要隔上次耗时的 4 倍（20 分钟）才再算，中间这几轮跳过
+        $this->assertSame(1200, AccessStatRollup::REFRESH_FACTOR * 300);
+        $this->assertSame([], $rollup->pending());
+        $this->travel(19)->minutes();
+        $this->assertStringContainsString('没有要重算的日期', $this->artisan_('access-log:rollup'));
+        $this->assertFalse(AccessStatRollup::isCurrent(self::DT), '跳过的这几轮里，这一天不算汇总到最新');
+        $this->assertSame(10, (int) DB::table('v2_access_stat_day')->where(['dt' => self::DT, 'node_type' => ''])->value('records'));
+
+        $this->travel(2)->minutes();
+        $this->assertSame([self::DT], $rollup->pending());
+        $this->assertStringContainsString(self::DT . '：3 个批次，11 行', $this->artisan_('access-log:rollup'));
+        $this->assertTrue(AccessStatRollup::isCurrent(self::DT));
+
+        // 口径版本变了的、手动指定日期的，不用等
+        DB::table('v2_access_stat_rollup')->where('dt', self::DT)->update(['took_ms' => 3_600_000, 'version' => AccessStatRollup::VERSION - 1]);
+        $this->assertSame([self::DT], $rollup->pending());
+        DB::table('v2_access_stat_rollup')->where('dt', self::DT)->update(['took_ms' => 3_600_000, 'version' => AccessStatRollup::VERSION]);
+        $this->upload([$this->row(39, 'music.youtube.com', 443, ['up' => 10, 'down' => 90])]);
+        $this->assertSame([], $rollup->pending());
+        $output = $this->artisan_('access-log:rollup', ['--date' => self::DT]);
+        $this->assertStringContainsString(self::DT . '：4 个批次，12 行', $output);
+        $this->assertMatchesRegularExpression('/内存峰值 \d+ MB/', $output);
+    }
+
+    public function test_the_service_table_ships_with_the_app_and_a_missing_one_is_reported(): void
+    {
+        // 仓库里的对照表读得到；镜像里有没有由 CI 的 scripts/assert-bundled-data.php 在构建出的镜像里核对
+        $this->assertGreaterThan(50, (new SiteClassifier())->knownServices());
+        $this->assertSame(['YouTube', '视频'], (new SiteClassifier())->service('youtube.com'));
+        $ignore = (string) file_get_contents(base_path('.dockerignore'));
+        $this->assertStringContainsString("\n!/tools/access-lake/services.csv\n", $ignore);
+        $this->assertStringNotContainsString("\n/tools/access-lake\n", $ignore, '整个目录被排除的话，后面的放行不起作用');
+
+        $this->sample();
+        $this->assertStringNotContainsString('服务对照表', $this->artisan_('access-log:rollup'));
+
+        // 对照表没读到（以前线上就是这样）：照常汇总，但要说出来
+        $this->app->bind(SiteClassifier::class, fn() => new SiteClassifier([]));
+        Log::spy();
+        $output = $this->artisan_('access-log:rollup', ['--date' => self::DT]);
+        $this->assertStringContainsString('没有读到，「服务」排行会全部是未归类', $output);
+        $this->assertStringContainsString(self::DT . '：2 个批次，10 行', $output);
+        Log::shouldHaveReceived('warning')->once();
+        $this->assertSame([AccessStatAccumulator::UNSORTED], DB::table('v2_access_stat_rank')->where(['dt' => self::DT, 'kind' => 'service'])->pluck('name')->all());
     }
 
     public function test_unreadable_batches_are_counted_and_old_stats_are_pruned_with_the_logs(): void

@@ -83,8 +83,9 @@ class Kernel extends ConsoleKernel
         // 用户访问记录：批次小计每 5 分钟并入日汇总；过期的对象、目录、汇总和导出每天清一次
         $schedule->command('access-log:flush')->everyFiveMinutes()->onOneServer()->withoutOverlapping(10)->runInBackground();
         $schedule->command('access-log:prune')->dailyAt('3:25')->onOneServer()->withoutOverlapping(120)->runInBackground();
-        // 访问分析：有新批次的日期整天重算成汇总表（站点、节点、出站、端口、时段、用户、来源网段），后台「访问分析」读它
-        $schedule->command('access-log:rollup')->everyFifteenMinutes()->onOneServer()->withoutOverlapping(30)->runInBackground();
+        // 访问分析：有新批次的日期整天重算成汇总表（站点、节点、出站、端口、时段、用户、来源网段），后台「访问分析」读它。
+        // 数据多的晚上重算一遍要十几二十分钟，命令自己会拉长间隔；锁留够久，免得上一轮还没算完又起一轮
+        $schedule->command('access-log:rollup')->everyFifteenMinutes()->onOneServer()->withoutOverlapping(180)->runInBackground();
         // 滥用预警：扫新到的访问记录批次，判定共享、流量、扫描、垃圾邮件、P2P、高频连接；后台没开时命令直接返回。
         // 只预警不处置。邮件日报做法同支付异常日报：9:00 起每 15 分钟看一次，当天没发过才发
         $schedule->command('abuse:check')->everyFiveMinutes()->onOneServer()->withoutOverlapping(10)->runInBackground();

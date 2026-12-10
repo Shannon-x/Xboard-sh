@@ -14,17 +14,24 @@ use Illuminate\Support\Facades\DB;
  * 再在一个事务里把这一天的几张汇总表整体替换掉。重算是幂等的：同一天算几遍结果都一样，
  * 迟到的批次（节点断线后补传，面板最多收 8 天前的）只会让那一天再算一遍。
  *
- * 当天会被反复重算（每轮读回当天到目前为止的全部批次）。按现在的量（一天十几 MB 压缩数据）这很便宜，
- * 换来的是每张表都是某一天的完整、准确的结果，去重的用户数、站点数不用估。
+ * 当天会被反复重算（每轮读回当天到目前为止的全部批次），换来的是每张表都是某一天的完整、准确的结果，
+ * 去重的用户数、站点数不用估。代价是越到晚上越慢：线上实测一小时约 250 万行，重算的速度约每秒 6 万行，
+ * 中午重算一遍要一两分钟，到深夜要十几二十分钟。所以重算的间隔跟着耗时走（REFRESH_FACTOR）：
+ * 算得快的时候每轮都算，算得慢了就隔几轮算一次，重算占用的时间不超过四分之一。
  */
 final class AccessStatRollup
 {
-    /** 改了汇总口径就加一，回看窗口里的日期会被重算 */
-    public const VERSION = 1;
+    /**
+     * 改了汇总口径就加一，回看窗口里的日期会被重算。
+     * 2：服务对照表以前没进镜像，线上的「服务」全是未归类。
+     */
+    public const VERSION = 2;
     /** 每轮看最近几天有没有新批次（面板最多收 8 天前的批次） */
     public const LOOKBACK_DAYS = 9;
-    /** 一轮最多跑多久（秒），命令每 15 分钟一次 */
+    /** 一轮最多跑多久（秒），命令每 15 分钟一次。只在开始算下一天之前看，正在算的那一天会算完 */
     public const BUDGET = 600;
+    /** 一天有了新批次也要等一等再重算：离上次重算至少过了「上次耗时 × 这个倍数」 */
+    public const REFRESH_FACTOR = 4;
     private const CHUNK = 16;
     private const INSERT_CHUNK = 500;
 
@@ -43,13 +50,15 @@ final class AccessStatRollup
     }
 
     /**
-     * 要重算的日期，旧的在前（先把定型的日子算完，再算还在变的今天）。
+     * 要重算的日期，旧的在前（先把定型的日子算完，再算还在变的今天）：没算过的、口径版本变了的，
+     * 和有新批次并且离上次重算够久的（见 REFRESH_FACTOR）。
      *
      * @return string[]
      */
     public function pending(?int $now = null, int $lookback = self::LOOKBACK_DAYS): array
     {
-        $since = Carbon::createFromTimestamp($now ?? now()->getTimestamp(), config('app.timezone'))
+        $now ??= now()->getTimestamp();
+        $since = Carbon::createFromTimestamp($now, config('app.timezone'))
             ->startOfDay()->subDays(max(1, $lookback) - 1)->format('Y-m-d');
         $files = AccessLogFile::query()
             ->where('dt', '>=', $since)
@@ -62,10 +71,15 @@ final class AccessStatRollup
         foreach ($files as $row) {
             $dt = substr((string) $row->dt, 0, 10);
             $done = $state[$dt] ?? null;
-            if ($done === null
-                || (int) $done->files !== (int) $row->files
-                || (int) $done->max_file_id !== (int) $row->max_id
-                || (int) $done->version !== self::VERSION) {
+            if ($done === null || (int) $done->version !== self::VERSION) {
+                $out[] = $dt;
+                continue;
+            }
+            if ((int) $done->files === (int) $row->files && (int) $done->max_file_id === (int) $row->max_id) {
+                continue;
+            }
+            // 有新批次。重算一遍要多久就至少隔它的几倍再算，免得数据多的时候一轮接一轮地算
+            if ($now - (int) $done->rolled_at >= self::REFRESH_FACTOR * intdiv((int) $done->took_ms, 1000)) {
                 $out[] = $dt;
             }
         }
@@ -88,7 +102,7 @@ final class AccessStatRollup
      * 重算有新批次的日期。
      *
      * @param string[]|null $dates 指定日期（补算用），不给就是 pending()
-     * @return array<string,array{files:int,records:int,unreadable:int,took_ms:int}>
+     * @return array<string,array{files:int,records:int,unreadable:int,took_ms:int,peak_mb:int}>
      */
     public function run(?array $dates = null, ?int $deadline = null): array
     {
@@ -103,7 +117,7 @@ final class AccessStatRollup
         return $done;
     }
 
-    /** @return array{files:int,records:int,unreadable:int,took_ms:int} */
+    /** @return array{files:int,records:int,unreadable:int,took_ms:int,peak_mb:int} */
     public function rollDay(string $dt): array
     {
         $started = microtime(true);
@@ -172,6 +186,7 @@ final class AccessStatRollup
 
         $rows = $acc->rows();
         $tookMs = (int) round((microtime(true) - $started) * 1000);
+        $peakMb = (int) round(memory_get_peak_usage(true) / 1048576);
         DB::transaction(function () use ($dt, $rows, $files, $maxId, $unreadable, $acc, $tookMs) {
             foreach (self::TABLES as $key => $table) {
                 DB::table($table)->where('dt', $dt)->delete();
@@ -190,7 +205,7 @@ final class AccessStatRollup
             ]);
         });
 
-        return ['files' => $files, 'records' => $acc->records(), 'unreadable' => $unreadable, 'took_ms' => $tookMs];
+        return ['files' => $files, 'records' => $acc->records(), 'unreadable' => $unreadable, 'took_ms' => $tookMs, 'peak_mb' => $peakMb];
     }
 
     /** 过了保留期的汇总（和明细一样久） */

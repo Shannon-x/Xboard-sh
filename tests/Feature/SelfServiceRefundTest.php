@@ -639,6 +639,164 @@ class SelfServiceRefundTest extends TestCase
     }
 
     /**
+     * 群里退回：支付商这笔退不了（收款码不能用等），在卡片上点「退回」选或写理由，不用商户再到后台拒绝、
+     * 也不用另外确认没退过。立刻驳回、套餐恢复，用户看到理由，在付款后的时间窗内可以重新申请；
+     * 重新申请的卡片注明是重新申请的。出于业务原因的拒绝仍然只在后台。
+     */
+    public function test_group_can_bounce_a_refund_with_a_reason_and_the_user_can_apply_again(): void
+    {
+        // 冷静期 0：提交即交给群
+        admin_setting(['refund_bot_token' => self::BOT_TOKEN, 'refund_operator_tg_ids' => '777001, 777002', 'refund_cancel_minutes' => 0]);
+        $admin = $this->staff();
+        $user = $this->user();
+        $order = $this->paidOrder($user, ['paid_at' => time() - 20 * 3600]);
+        $deadline = (int) $order->paid_at + 48 * 3600;
+        $service = new RefundService();
+        $refund = $service->request($user->fresh(), $order, qr: $this->qr());
+        $this->assertNull($user->fresh()->plan_id);
+        $bounce = fn (int $id, int $tg, string $name, array $extra) => $this->bot('POST', '/action', ['id' => $id, 'action' => 'bounce', 'tg_id' => $tg, 'tg_name' => $name] + $extra);
+
+        // 理由要在可选范围内（业务理由只在后台用），自己写的不能空着；不在名单里的人点不了
+        $bounce($refund->id, 777001, '支付商客服', [])->assertStatus(422)->assertJsonPath('error.reason', 'invalid');
+        $bounce($refund->id, 777001, '支付商客服', ['code' => 'abuse'])->assertStatus(422)->assertJsonPath('error.reason', 'invalid');
+        $bounce($refund->id, 777001, '支付商客服', ['code' => 'bounced', 'text' => '   '])->assertStatus(422)->assertJsonPath('error.reason', 'invalid');
+        $bounce($refund->id, 123456, '路人', ['code' => 'qr_invalid'])->assertStatus(403)->assertJsonPath('error.reason', 'forbidden');
+        $this->assertSame('pending', $refund->fresh()->status);
+        $this->assertNull($user->fresh()->plan_id);
+
+        // 认领之后只有认领人自己（或管理员）能退回：认领人可能正在转账
+        $this->bot('POST', '/action', ['id' => $refund->id, 'action' => 'claim', 'tg_id' => 777001, 'tg_name' => '支付商客服'])->assertStatus(200);
+        $bounce($refund->id, 777002, '另一个', ['code' => 'qr_invalid'])->assertStatus(403)->assertJsonPath('error.reason', 'forbidden')
+            ->assertJsonPath('card.status', 'processing');
+        $this->assertSame('processing', $refund->fresh()->status);
+
+        // 认领人自己写理由退回：直接驳回，套餐恢复，卡片带着理由和退回的人
+        $why = '收款码已经过期，扫出来提示无法收款';
+        $card = $bounce($refund->id, 777001, '支付商客服', ['code' => 'bounced', 'text' => "  {$why}  "])->assertStatus(200)
+            ->assertJsonPath('data.card.status', 'rejected')
+            ->assertJsonPath('data.card.bounce_reason', $why)
+            ->assertJsonPath('data.card.handler_name', '支付商客服')
+            ->assertJsonMissingPath('data.card.reject_reason')
+            ->json('data.card');
+        $this->assertSame(['action' => 'bounced', 'actor' => '支付商客服'], collect(end($card['timeline']))->only(['action', 'actor'])->all());
+        $bounced = $refund->fresh();
+        $this->assertSame(RefundRequest::STATUS_REJECTED, $bounced->status);
+        $this->assertSame(RefundRequest::REJECT_BOUNCED, $bounced->reject_code);
+        $this->assertSame($why, $bounced->reject_reason);
+        $this->assertSame(['from' => 'processing', 'by' => '支付商客服', 'tg_id' => 777001], collect($bounced->meta['bounce'])->except('at')->all());
+        $this->assertTrue($bounced->bouncedInGroup());
+        $this->assertSame($this->plan->id, (int) $user->fresh()->plan_id, '退回后套餐恢复');
+        $this->assertSame(Order::STATUS_COMPLETED, (int) $order->fresh()->status);
+
+        // 用户：邮件写明理由、请重新上传收款码、截止时间不放宽；订单页拿得到理由和截止时间
+        $mail = $this->sent()->last()->getOriginalMessage();
+        $this->assertStringStartsWith('请重新上传收款码 ' . $bounced->refund_no, $mail->getSubject());
+        $this->assertStringContainsString($why, $mail->getHtmlBody());
+        $this->assertStringContainsString(date('Y-m-d H:i', $deadline) . ' 之前回到这张订单页面重新申请退款', $mail->getHtmlBody());
+        $this->assertSame($why, RefundPresenter::forUser($bounced)['reject_reason']);
+        $this->assertSame($deadline, RefundPresenter::forUser($bounced)['resubmit_until']);
+        // 后台：看得到是谁在群里退回的
+        $this->assertSame('支付商客服', RefundPresenter::card($bounced)['bounce']['by']);
+
+        // 已经退回的单再点什么都是冲突，带回现在的卡片
+        $bounce($refund->id, 777002, '另一个', ['code' => 'qr_invalid'])->assertStatus(409)->assertJsonPath('error.reason', 'state_conflict')
+            ->assertJsonPath('error.message', '这笔退款已被 支付商客服 退回')->assertJsonPath('card.bounce_reason', $why);
+        $this->bot('POST', '/action', ['id' => $refund->id, 'action' => 'complete', 'tg_id' => 777001, 'tg_name' => '支付商客服'])->assertStatus(409);
+
+        // 用户在时间窗内重新申请：新的一张单，卡片注明是重新申请的，时间线写明上一张是在群里被退回的
+        $check = RefundEligibility::check($user->fresh(), $order->fresh());
+        $this->assertTrue($check['eligible'], (string) $check['reason']);
+        $this->assertSame($deadline, $check['deadline_at']);
+        $second = $service->request($user->fresh(), $order->fresh(), qr: $this->qr());
+        $this->assertNotSame($refund->id, $second->id);
+        $this->assertNull($user->fresh()->plan_id, '重新申请照样停用套餐');
+        $secondCard = RefundPresenter::groupCard($second);
+        $this->assertTrue($secondCard['resubmitted']);
+        $this->assertNull($secondCard['bounce_reason']);
+        $this->assertFalse(RefundPresenter::groupCard($bounced)['resubmitted']);
+        $this->assertStringContainsString($bounced->refund_no . ' 被支付商在群里退回', (string) collect($second->timeline)->firstWhere('action', 'requested')['note']);
+        $this->assertSame($bounced->refund_no, RefundPresenter::card($second)['resubmit_of']);
+
+        // 待处理的单谁都能退回；选预设理由时用预设文案，多带的文字不算数
+        $bounce($second->id, 777002, '另一个', ['code' => 'qr_invalid', 'text' => '随便写的'])->assertStatus(200)
+            ->assertJsonPath('data.card.status', 'rejected')
+            ->assertJsonPath('data.card.bounce_reason', RefundRequest::BOUNCE_CODES['qr_invalid']);
+        $this->assertSame(RefundRequest::REJECT_CODES[RefundRequest::REJECT_QR_INVALID], $second->fresh()->reject_reason);
+        $this->assertSame('pending', $second->fresh()->meta['bounce']['from']);
+        $this->assertSame($this->plan->id, (int) $user->fresh()->plan_id);
+
+        // 商户已经在后台发起撤回的单：群里不能再退回，没退过就点「没退，确认撤回」；商户的拒绝理由不进群
+        $third = $service->request($user->fresh(), $order->fresh(), qr: $this->qr());
+        $withdrawing = $service->reject($third, RefundOperator::fromAdmin($admin), 'abuse');
+        $this->assertSame(RefundRequest::STATUS_WITHDRAWING, $withdrawing->status);
+        $bounce($third->id, 777001, '支付商客服', ['code' => 'qr_unpayable'])->assertStatus(409)->assertJsonPath('error.reason', 'state_conflict')
+            ->assertJsonPath('card.status', 'withdrawing')->assertJsonPath('card.bounce_reason', null);
+        $this->assertNull($user->fresh()->plan_id, '撤回待确认时套餐仍然停着');
+        $this->bot('POST', '/action', ['id' => $third->id, 'action' => 'withdraw', 'tg_id' => 777001, 'tg_name' => '支付商客服'])->assertStatus(200)
+            ->assertJsonPath('data.card.status', 'rejected')->assertJsonPath('data.card.bounce_reason', null);
+        $this->assertFalse($third->fresh()->bouncedInGroup());
+        $this->assertSame('rejected', RefundEligibility::check($user->fresh(), $order->fresh())['reason'], '商户用业务理由拒绝的不能再申请');
+    }
+
+    /**
+     * 群里退回的边角：管理员可以替认领人退回；管理员撤回这次退回后单子回到待处理、另发新卡片；
+     * 退回时付款后的时间窗已经过了的，用户不能再申请，邮件照普通的「未通过」写；没进群的单群里碰不到。
+     */
+    public function test_bounce_edge_cases_admin_override_reopen_and_expired_window(): void
+    {
+        admin_setting(['refund_bot_token' => self::BOT_TOKEN, 'refund_operator_tg_ids' => '777001', 'refund_cancel_minutes' => 0]);
+        $admin = $this->staff();
+        $service = new RefundService();
+        $user = $this->user();
+        $order = $this->paidOrder($user);
+        $refund = $service->request($user->fresh(), $order, qr: $this->qr());
+        $this->bot('POST', '/ack', ['id' => $refund->id, 'version' => 1, 'chat_id' => -1001234567890, 'message_id' => 555])->assertStatus(200);
+
+        // 别人认领着，管理员在群里可以替他退回（和释放同一条规矩）
+        $service->claim($refund->fresh(), RefundOperator::fromTelegram(777001, '支付商客服'));
+        $this->bot('POST', '/action', ['id' => $refund->id, 'action' => 'bounce', 'tg_id' => 900001, 'tg_name' => '老板', 'code' => 'qr_unpayable'])
+            ->assertStatus(200)->assertJsonPath('data.card.status', 'rejected')->assertJsonPath('data.card.handler_name', '老板')
+            ->assertJsonPath('data.card.bounce_reason', RefundRequest::BOUNCE_CODES['qr_unpayable']);
+        $this->assertSame($this->plan->id, (int) $user->fresh()->plan_id);
+        $this->bot('POST', '/ack', ['id' => $refund->id, 'version' => $refund->fresh()->card_version])->assertStatus(200);
+
+        // 退错了：管理员在后台撤回拒绝，单子回到待处理、重新冻结，退回的记录清掉，群里另发一张新卡片
+        $reopened = $service->reopen($refund->fresh(), RefundOperator::fromAdmin($admin));
+        $this->assertSame(RefundRequest::STATUS_PENDING, $reopened->status);
+        $this->assertNull($reopened->reject_code);
+        $this->assertArrayNotHasKey('bounce', (array) $reopened->meta);
+        $this->assertNull($user->fresh()->plan_id);
+        $card = RefundPresenter::groupCard($reopened);
+        $this->assertTrue($card['reissued']);
+        $this->assertNull($card['bounce_reason']);
+        $this->assertNull($card['tg_message_id']);
+
+        // 退回时已经过了付款后的时间窗：不能再申请，邮件照普通的「未通过」写
+        Order::where('id', $order->id)->update(['paid_at' => time() - 49 * 3600]);
+        RefundRequest::where('id', $refund->id)->update(['paid_at' => time() - 49 * 3600]);
+        $late = $service->bounce($reopened->fresh(), RefundOperator::fromTelegram(777001, '支付商客服'), RefundRequest::REJECT_BOUNCED, '原路退不回，收款码也转不进去');
+        $this->assertSame(RefundRequest::STATUS_REJECTED, $late->status);
+        $this->assertStringStartsWith('退款申请未通过 ' . $late->refund_no, $this->sent()->last()->getOriginalMessage()->getSubject());
+        $this->assertStringContainsString('原路退不回，收款码也转不进去', $this->sent()->last()->getOriginalMessage()->getHtmlBody());
+        $this->assertSame('window_passed', RefundEligibility::check($user->fresh(), $order->fresh())['reason']);
+
+        // 没进群的单（冷静期里的）机器人查不到，服务层也不让退回
+        admin_setting(['refund_cancel_minutes' => 30]);
+        $other = $this->user();
+        $cooling = $service->request($other->fresh(), $this->paidOrder($other), qr: $this->qr());
+        $this->bot('POST', '/action', ['id' => $cooling->id, 'action' => 'bounce', 'tg_id' => 777001, 'tg_name' => '支付商客服', 'code' => 'qr_invalid'])
+            ->assertStatus(404)->assertJsonPath('error.reason', 'not_found');
+        try {
+            $service->bounce($cooling, RefundOperator::fromTelegram(777001, '支付商客服'), RefundRequest::REJECT_QR_INVALID);
+            $this->fail('没交给群的单不能在群里退回');
+        } catch (\App\Services\Refund\RefundException $e) {
+            $this->assertSame('not_found', $e->reason);
+        }
+        $this->assertSame('pending', $cooling->fresh()->status);
+        $this->assertNull($other->fresh()->plan_id);
+    }
+
+    /**
      * 「用户撤销了，钱却照退」是纯损失，所以撤销和退款互斥：用户还能撤销的时候谁都不能确认已退款，
      * 撤销通道一关（冷静期过了 / 被认领了）用户就撤不了。
      */
@@ -1146,7 +1304,7 @@ class SelfServiceRefundTest extends TestCase
             ->assertJsonPath('card.status', 'processing')
             ->assertJsonMissingPath('card.user');
 
-        // 群里不能拒绝：那是商户自己的决定，只在后台做
+        // 群里没有「拒绝」这个动作：出于业务原因的拒绝是商户自己的决定，只在后台做（群里只能退回打不出去的单）
         $this->bot('POST', '/action', ['id' => $card['id'], 'action' => 'reject', 'tg_id' => 900001, 'reject_code' => 'abuse'])
             ->assertStatus(422)->assertJsonPath('error.reason', 'invalid');
         $this->assertSame('processing', $refund->fresh()->status);

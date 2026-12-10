@@ -250,6 +250,33 @@ $R config set auto-aof-rewrite-min-size 256mb
   日志里出现「transaction left open at end of operation」说明某个手写 `beginTransaction()` 的异常路径漏了
   `rollBack()`，应当修那段代码。
 
+- `swoole.php_options` = `-d memory_limit=2G`（环境变量 `OCTANE_MEMORY_LIMIT` 可改）：镜像里没有 php.ini，默认 128M，
+  而进程本身常驻六七十 MB。见下一节。
+
+### 内存超限的进程（只回 503 的「坏进程」）
+
+生产是 PHP 8.5 + Swoole 6.2。一次请求超过 `memory_limit` 后，这个 worker **不会退出**：PHP 8.5 把内存超限记成一个
+要到请求收尾才清掉的状态，而 Swoole 常驻进程没有「请求收尾」，于是之后派给它的每个请求，Swoole 调 PHP 回调都直接失败，
+由 Swoole 自己回一个没有任何头和正文的 `HTTP/1.1 503 Service Unavailable`。不执行 PHP，所以 `laravel.log`、
+`swoole_http.log` 里什么都没有；Octane 的 60 秒超时清理也不管它（请求瞬间就结束了）。每超限一次就多一个坏进程，
+48 个 worker 里坏 7 个就是约七分之一的请求 503，直到容器重启。
+
+2026-12-10 的经过：收款码识别（`RefundQrScanner`）处理大图时超过 128M。13:20 起陆续出现坏进程（14:13 换镜像时
+顺带清掉过一次），14:44～14:51 同一位用户反复重试又攒出 7 个，到 15:36 重启前约七分之一的请求 503：
+管理后台的 JS 分片有的拿不到，页面白屏；支付回调、订阅、Chatwoot 身份接口也各有一部分 503。
+
+怎么认：
+
+- 入口（openresty）日志里 503 零星出现、比例稳定、和路径无关（连静态文件都有），而后端日志没有对应的报错。
+- 容器里 `octane` worker 的 CPU 时间（`/proc/<pid>/stat` 第 14、15 列）隔 15 秒采两次：正常 worker 都在涨，坏进程一点不涨。
+- 要抓是哪段代码超限：宿主机上对镜像里的 php 二进制挂 uprobe（bpftrace，`zend_error_zstr_at` 的消息和文件名参数），
+  超限那一刻会打出 `Allowed memory size of … exhausted` 和文件、行号。
+
+怎么处理：`docker compose up -d --no-deps --force-recreate web`（约 1 秒）清掉坏进程；然后修那段吃内存的代码。
+
+怎么避免：已知吃内存的地方用 `App\Support\MemoryLimit::atLeast()` 先把上限抬够、做完改回去（Octane 里 `ini_set`
+不随请求结束复原），并且尽量把用量本身压下来；不要指望「超了报个错、这次请求失败」。
+
 ## 部署注意
 
 - 生产主机把 `config/horizon.php` 挂载进容器：改了仓库里的这份，部署时要同步主机上的那份，再重启

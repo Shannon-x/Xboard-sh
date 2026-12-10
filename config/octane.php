@@ -240,6 +240,12 @@ return [
     */
 
     'swoole' => [
+        // 传给 swoole-server 进程的 php 参数，所有 worker 继承。镜像里没有 php.ini，memory_limit 是 PHP 内置的 128M，
+        // 而进程本身常驻六七十 MB，一张大图就能顶到上限。在 Octane + PHP 8.5 下内存超限不是「这次请求失败」：
+        // 进程不会退出，之后派给它的每个请求都由 Swoole 直接回空的 503（2026-12-10 的后台白屏就是这么来的，
+        // 见 docs/queue-and-scheduler.md「内存超限的进程」）。主机 256 GB，上限放宽到 2G；
+        // 这只是上限，不会让进程多占内存。可用环境变量 OCTANE_MEMORY_LIMIT 覆盖。
+        'php_options' => ['-d', 'memory_limit=' . env('OCTANE_MEMORY_LIMIT', '2G')],
         'options' => [
             'package_max_length' => 32 * 1024 * 1024,
             // Octane 命令行默认 --max-requests=500：生产约 40 req/s、48 个 worker，每 11.7 秒就有一个 worker

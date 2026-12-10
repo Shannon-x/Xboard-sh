@@ -2,6 +2,8 @@
 
 namespace App\Services\Refund;
 
+use App\Support\MemoryLimit;
+
 /**
  * 用户上传的收款码图片：校验后重新编码成 JPEG。
  *
@@ -22,6 +24,12 @@ final class RefundQrImage
     public const MIN_SIDE = 120;
     /** 解码时的像素上限（GD 每像素约 4 字节，16M 像素约 64 MB 内存） */
     private const MAX_PIXELS = 4096 * 4096;
+    /**
+     * 处理一张图时 memory_limit 至少要有这么多：最坏情况是 16M 像素的原图（64 MB）+ 缩好的画布（10 MB）
+     * + 请求体和 base64 的几份拷贝（约 10 MB）+ 找二维码（约 25 MB），再加上 Octane 进程本身的六七十 MB。
+     * 不够就临时抬到这个数（MemoryLimit::atLeast）—— 在 Octane 里内存超限的后果是整个进程报废，不只是这一次请求失败。
+     */
+    public const WORK_MEMORY_BYTES = 384 * 1024 * 1024;
     private const TYPES = [IMAGETYPE_PNG, IMAGETYPE_JPEG, IMAGETYPE_WEBP];
     public const NO_CODE_MESSAGE = '图片里没有找到二维码。请上传支付宝或微信的收款二维码截图，不是付款记录或账单截图';
 
@@ -79,6 +87,15 @@ final class RefundQrImage
             throw new RefundException('qr_invalid', '收款码图片太小，看不清二维码');
         }
 
+        return MemoryLimit::atLeast(
+            self::WORK_MEMORY_BYTES,
+            fn () => self::normalise($raw, $width, $height, $requireCode),
+        );
+    }
+
+    /** @throws RefundException qr_invalid / qr_no_code */
+    private static function normalise(string $raw, int $width, int $height, bool $requireCode): self
+    {
         $source = @imagecreatefromstring($raw);
         if ($source === false) {
             throw self::invalid();

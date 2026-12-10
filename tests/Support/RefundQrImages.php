@@ -58,6 +58,40 @@ trait RefundQrImages
         return 'data:image/png;base64,' . base64_encode((string) ob_get_clean());
     }
 
+    /**
+     * 一张大截图里放一个小二维码（返回 GD 图）：检验大图分块后小码仍然认得出。
+     *
+     * @param int $cell 每个模块的像素数（2～3 是截图缩到 1600 像素后还可能出现的最小值）
+     * @param float $fx 二维码在横向的位置，0 = 贴左边，1 = 贴右边
+     * @param float $fy 二维码在纵向的位置，0 = 贴顶，1 = 贴底
+     */
+    protected function smallQrInScreenshot(int $width, int $height, int $cell, float $fx, float $fy): \GdImage
+    {
+        $image = imagecreatetruecolor($width, $height);
+        imagefill($image, 0, 0, (int) imagecolorallocate($image, 245, 245, 245));
+        $ink = (int) imagecolorallocate($image, 60, 60, 60);
+        for ($i = 0; $i < intdiv($height, 40); $i++) {
+            imagestring($image, 5, 30, 20 + $i * 40, 'Order 2026121000' . $i . '  paid  20.00  alipay', $ink);
+        }
+        $matrix = Encoder::encode('https://qr.alipay.com/fkx00000000000000000test', ErrorCorrectionLevel::M(), 'UTF-8')->getMatrix();
+        $modules = $matrix->getWidth();
+        $side = $cell * ($modules + 8);
+        $left = (int) (($width - $side) * $fx);
+        $top = (int) (($height - $side) * $fy);
+        imagefilledrectangle($image, $left, $top, $left + $side - 1, $top + $side - 1, (int) imagecolorallocate($image, 255, 255, 255));
+        $black = (int) imagecolorallocate($image, 0, 0, 0);
+        for ($y = 0; $y < $modules; $y++) {
+            for ($x = 0; $x < $modules; $x++) {
+                if ($matrix->get($x, $y) === 1) {
+                    $px = $left + ($x + 4) * $cell;
+                    $py = $top + ($y + 4) * $cell;
+                    imagefilledrectangle($image, $px, $py, $px + $cell - 1, $py + $cell - 1, $black);
+                }
+            }
+        }
+        return $image;
+    }
+
     /** 一张没有二维码的「账单截图」：白底、几行字、一个绿色对勾圆 */
     protected function billScreenshotDataUrl(int $width = 720, int $height = 1600): string
     {

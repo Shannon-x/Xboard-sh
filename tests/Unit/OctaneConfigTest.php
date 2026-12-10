@@ -4,6 +4,7 @@ namespace Tests\Unit;
 
 use Laravel\Octane\Contracts\OperationTerminated;
 use App\Listeners\Octane\RollBackLeakedTransactions;
+use App\Support\MemoryLimit;
 use Laravel\Octane\Listeners\DisconnectFromDatabases;
 use PHPUnit\Framework\Attributes\Test;
 use Tests\TestCase;
@@ -25,6 +26,20 @@ class OctaneConfigTest extends TestCase
         $this->assertSame(3, config('octane.swoole.options.dispatch_mode'));
         // Swoole 只在模式 2/4 下接受 send_yield；不显式关掉，Octane 的默认 true 会在每次启动时打告警
         $this->assertFalse(config('octane.swoole.options.send_yield'));
+    }
+
+    #[Test]
+    public function workers_start_with_a_memory_limit_well_above_the_php_default(): void
+    {
+        // 镜像里没有 php.ini，默认 128M；进程常驻六七十 MB，一张大图就能顶到上限。Octane + PHP 8.5 下
+        // 内存超限的进程不退出，之后每个请求都回 503（2026-12-10），所以启动 swoole-server 时带上更高的上限。
+        $options = config('octane.swoole.php_options');
+        $this->assertIsArray($options);
+        $index = array_search('-d', $options, true);
+        $this->assertNotFalse($index);
+        $this->assertMatchesRegularExpression('/^memory_limit=\S+$/', (string) ($options[$index + 1] ?? ''));
+        $limit = MemoryLimit::bytes(substr((string) $options[$index + 1], strlen('memory_limit=')));
+        $this->assertTrue($limit === -1 || $limit >= 512 * 1024 * 1024);
     }
 
     #[Test]

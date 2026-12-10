@@ -1655,6 +1655,9 @@ class SelfServiceRefundTest extends TestCase
             'tall, code low' => $this->qrScreenshotDataUrl(720, 1600),
             'transparent' => $this->qrScreenshotDataUrl(400, 400, transparent: true),
             'wechat' => $this->qrScreenshotDataUrl(600, 900, content: 'wxp://f2f0000000000000000000000000test'),
+            // 电脑上截的大图：2026-12-10 就是这种图在识别时内存超限，把 Octane 进程弄成只回 503
+            'desktop' => $this->qrScreenshotDataUrl(1920, 1080),
+            'large square' => $this->qrScreenshotDataUrl(2000, 2000),
         ] as $label => $dataUrl) {
             $this->assertNotNull(RefundQrImage::fromInput($dataUrl, requireCode: true), $label);
         }

@@ -16,8 +16,8 @@
 
 | supervisor | 队列 | 固定进程 | 用途 |
 |---|---|---|---|
-| traffic | traffic_fetch | 8 | 节点上报流量累加到 `v2_user` |
-| stat | stat | 8 | 当天按用户 / 按节点的流量统计 |
+| traffic | traffic_fetch | 8 | 节点上报流量落库：累加 `v2_user`，同一个事务里记当天按用户 / 按节点的统计 |
+| stat | stat | 8 | 只为排空升级那一刻还在队列里的旧统计任务（2026-12 起统计并进了 traffic）；清零后下一版删掉 |
 | business | order_handle、default | 各 4 | 订单取消 / 补开通；Chatwoot 推送等杂活 |
 | notification | node_sync、send_telegram | 各 2 | 节点名单增量推送、Telegram |
 | mail-instant | mail_instant | 2（`MAIL_INSTANT_WORKERS`） | 验证码、登录链接 |
@@ -34,6 +34,11 @@ traffic_fetch 每 5 分钟约 2,100 个任务（单个 30–40 ms）、stat 约 
 `'defaults' => []` 必须保留：Horizon 会把 `config('horizon.defaults')` 里的每个 supervisor 并进每个环境，不写时包自带的 config 会补一个 `supervisor-1`（`default` 队列、1 个进程、`tries` 1），2026-10-21 生产实测它在 32 个 worker 之外一直多跑一个。`tests/Unit/QueueConfigTest::horizon_defaults_do_not_add_a_stray_supervisor` 把关。
 
 `metrics.trim_snapshots` 288：`horizon:snapshot` 每 5 分钟一条，保留 24 小时（原值 24 只有 2 小时）。
+
+`trim.recent` / `trim.completed` 10 分钟（`HORIZON_TRIM_MINUTES`，原值 60）：Horizon 给每个任务在 Redis 里留一份
+记录（整份 payload，流量任务一条约 4 KB），成功的留到这个时间才删。留 60 分钟时生产上常驻约 12.8 万条、550 MB，
+占 Redis 内存九成；Redis 每次整份落盘（AOF 重写）都要把它们再写一遍。成功任务的记录只在仪表盘「最近任务」里
+翻看时有用，10 分钟足够；失败任务仍留 7 天。
 
 `config/queue.php` 的 redis 连接：
 
@@ -67,28 +72,62 @@ mail_transactional 60、mail_bulk 900，旧队列 send_email 120、send_email_ma
 
 ## 流量上报管线
 
-节点每 `server_push_interval`（默认 60 s）POST 一次 `/api/v1/server/UniProxy/push`，`UserService::trafficFetch`
-把一次上报拆成：
+节点每 `server_push_interval`（默认 60 s）上报一次流量（HTTP `/api/v1/server/UniProxy/push` 或 WebSocket），
+`UserService::trafficFetch` 只入队一个 `TrafficReportJob`，整次上报在这一个任务里落库。每 1000 个用户一块，
+每块一个事务：
 
-- 每 1000 个用户一块：`TrafficFetchJob`（一条 `CASE WHEN` UPDATE 累加 `v2_user.u/d/t`，把用户放进
-  `traffic:pending_check` 供 `check:traffic-exceeded` 通知节点踢掉超量用户）和 `StatUserJob`
-  （当天按用户 × 倍率的统计，批量 UPDATE + upsert）；
-- 整次上报一个 `StatServerJob`（当天按节点的统计，只需要总和，派发时已经算好）。
+- 一条 `CASE WHEN` UPDATE 累加 `v2_user.u/d/t`（`TrafficFetchJob::apply`）；
+- 当天按用户 × 倍率的统计 `v2_stat_user`，批量 UPDATE + upsert（`StatUserJob::apply`）；
+- 第一块顺带写当天按节点的统计 `v2_stat_server`（`StatServerJob::apply`，只要整次上报的总和）；
+- 一行回执（见下）。
 
-派给 worker 的节点信息只有 `id` 与 `rate`（在 `traffic.process.before` hook 之后取，分时倍率插件改写的
-倍率生效）。
+提交之后把这一块用户放进 `traffic:pending_check`（`check:traffic-exceeded` 据此通知节点踢掉超量用户）和
+`traffic:remind_pending`（流量提醒）。给 worker 的节点信息只有 `id` 与 `rate`（在 `traffic.process.before`
+hook 之后取，分时倍率插件改写的倍率生效）。
+
+2026-12 之前 `TrafficReportJob` 只负责拆块，每块再派 `TrafficFetchJob` + `StatUserJob` 两个子任务，整次再派一个
+`StatServerJob`：一次上报 4 个任务、3 个事务、3 行回执，同一份明细在 Redis 里走四遍「入队、Horizon 记录、取出、
+确认」。生产上每秒约 9 次上报，这部分占 Redis 追加日志的两成多，回执表每天多出 230 万行随机主键的插入
+（占 MySQL 数据页写入四成）。三个子任务类还留着，只为处理升级那一刻已经在队列里的旧任务。
 
 ### 恰好一次（`App\Support\JobReceipt`）
 
-三类任务都把数据写入和一行以任务 uuid 为主键的回执（`v2_job_receipt`）放进同一个事务：
+每一块的数据写入和一行回执（`v2_job_receipt`）在同一个事务里：
 
 - 写入抛异常（死锁、锁等待超时）→ 整个事务回滚，回执也没了 → 重试照常再做；
 - 上次其实已提交、worker 只是在确认前被杀或超时（Horizon 按 `retry_after` 重新投递同一份 payload）→
-  回执已在 → 重试跳过，不会把同一批流量记两遍。
+  回执已在 → 重试跳过，不会把同一批流量记两遍；
+- 任务做到第几块失败：前面几块的回执已在，重试时跳过，只补没提交的。
 
-因此 `TrafficFetchJob` 从 `tries = 1`（任何一次临时错误都整块丢流量）改为 3 次、退避 1 / 5 / 10 秒。
+回执键 = 父键 + 块号。父键优先用批次身份（`App\Support\TrafficBatchKey`：Rust 节点带的账本号 + 批次号，节点没拿到
+确认而重发的同一批算出同一个键），没有时用队列 uuid。键的算法沿用拆任务时代 `TrafficFetchJob` 那一块的键，
+所以升级前已经入账、升级后才被节点重发的批次照样认得出来。任务 5 次、退避 1 / 5 / 10 / 30 秒。
 回执保留 8 天（覆盖 Horizon 失败任务的 7 天保留期，在仪表盘里重试旧任务也安全），`reset:log` 每天清理。
 `dispatchSync` 与测试里直接 `handle()` 没有队列 uuid，直接执行、不记回执。
+
+余额和统计同在一个事务之后，有一种情况会差一点统计（不影响计费）：升级那一刻一个旧版父任务正做到一半、
+重试落到新版 worker 上，或者回滚到旧版后节点重发了新版已入账的批次，这一块的 `v2_stat_user` 可能多记一次。
+
+## 节点用户名单缓存（`App\Support\NodeUserListCache`）
+
+节点拉用户名单时，同一组权限组合的节点共用 10 秒内的同一份结果。名单本身放本机内存盘
+（`cache.stores.node_users`，默认 `/dev/shm/xboard-node-users`），**不进 Redis**：一份名单 0.6～2.2 MB、四十多种
+组合每 10 秒各重写一次，放在开着 AOF 的 Redis 里时这些 SET 原样进追加日志，生产实测占 AOF 字节数的 75%
+（约 2 MB/s）。代数（名单变了就加一）和排队用的锁很小，仍在 Redis，所以 web、ws-server、horizon 各容器各存各的、
+认同一个代数，改用户、改节点后失效照旧立刻生效。
+
+- 内存盘不可用（没有 `/dev/shm`、写满）时自动退回 Redis，日志里每分钟最多一条 warning。
+- Docker 容器的 `/dev/shm` 默认只有 64 MB。生产上名单合计十几 MB，够用；用户或权限组合多的站点在 compose 里给
+  web / ws-server / horizon 加 `shm_size: 256m`（`compose.sample.yaml` 已带）。
+- `NODE_USER_LIST_CACHE_PATH` 换目录；`NODE_USER_LIST_CACHE_DRIVER=array` 关掉跨请求复用（测试用）。
+
+## 在线设备数回写（`DeviceStateService`）
+
+节点每次上报在线设备，Redis 里的设备状态当场更新（限设备数、踢人都读它），`v2_user.online_count` /
+`last_online_at` 只是给后台列表看的快照。原先每个用户每 10 秒最多回写一次、一人一条 UPDATE，生产上每秒约 100 笔
+单行事务，占 MySQL 提交数的七成，每笔都要刷一次 redo 和 binlog。现在上报时只把用户 id 记进 Redis 集合
+`user_devices:dirty`，`device:reconcile-online-counts` 每分钟取出来按「在线数相同的一批用户一条 UPDATE」写库。
+后台看到的在线数最多滞后一分钟。
 
 ## 定时任务（`app/Console/Kernel.php`）
 
@@ -97,7 +136,7 @@ mail_transactional 60、mail_bulk 900，旧队列 send_email 120、send_email_ma
 | check:order | 每分钟 | 只派发「待支付且超过 2 小时」（要取消）和「开通中」（要补开通）的订单。阈值 `OrderHandleJob::PENDING_CANCEL_AFTER`。原先把所有待支付单都派一遍，2 小时内的新单到 worker 只是加锁后原样返回 |
 | check:traffic-exceeded | 每分钟 | 取 `traffic:pending_check`，超量用户通过 WebSocket 通知节点 |
 | reset:traffic | 每分钟 | 到了 `next_reset_at` 的用户重置流量 |
-| device:reconcile-online-counts | 每分钟 | Redis 设备状态回写 `online_count` |
+| device:reconcile-online-counts | 每分钟 | 把这一分钟上报过在线设备的用户批量回写 `online_count` / `last_online_at`，再清掉设备已全部过期的用户的在线数 |
 | check:commission | 每 5 分钟 | 订单完成 3 天后确认佣金、结算（原每分钟；不需要分钟级精度） |
 | check:ticket | 每 5 分钟 | 24 小时无回复的工单自动关闭（原每分钟） |
 | commission:refresh-usdt-rate | 每 10 分钟 | |
@@ -140,27 +179,65 @@ mail_transactional 60、mail_bulk 900，旧队列 send_email 120、send_email_ma
 healthchecks.io 有严重问题时请求 `/fail`。整台机器、Redis 或面板全挂时上面这些都跑不起来，只有外部监控能发现
 「心跳停了」，所以强烈建议配上。
 
-## Redis 持久化（AOF）
+## Redis 持久化（只用 AOF）
 
 队列、缓存、锁、调度心跳、Horizon 数据、邮件投递流都在同一个 Redis 里。原来只开 RDB（默认 save 900 1 / 300 10 /
 60 10000）：Redis 一重启或被 OOM 杀掉，最近几分钟入队的任务（流量上报、补开通、邮件、告警）直接没了。现在由
 `xboard-redis-start`（`.docker/usr/local/bin/`，all-in-one 镜像的 supervisord 与 `compose.sample.yaml` 都用它）开
 AOF、`appendfsync everysec`，最多丢 1 秒。
 
+**只留 AOF，不要同时留着 RDB 快照规则。** 两样一起开时，队列和 Horizon 的写入量轻松过 `save 60 10000` 这条线，
+Redis 每分钟把整份数据写一遍 `dump.rdb`；AOF 每涨一倍（默认 `auto-aof-rewrite-percentage 100`）又整份重写一遍。
+生产 2026-12-10 实测：内存 600 MB 的实例，快照约 70 秒一次（4 MB/s）、AOF 重写约 100 秒一次（3 MB/s），加上
+追加日志本身 2.7 MB/s，按白天的速率 Redis 一天往盘上写约 0.8 TB，占整机写入的一半，11 天做了 15,595 次快照、3,075 次重写。
+AOF 重启最多丢 1 秒，比快照可靠，快照留着没有用处。脚本的默认值：
+
+| 环境变量 | 默认 | 含义 |
+|---|---|---|
+| `REDIS_SAVE` | 空（不做快照） | RDB 快照规则；确实要留一份 `dump.rdb` 给备份用时写成 `3600 1` 这样 |
+| `REDIS_AOF_REWRITE_PERCENTAGE` | 1000 | AOF 比上次重写后涨了百分之多少才重写（Redis 默认 100） |
+| `REDIS_AOF_REWRITE_MIN_SIZE` | 256mb | AOF 小于这个大小不重写（Redis 默认 64mb） |
+
+代价是 AOF 文件在两次重写之间会长到基础大小的 11 倍（生产约 3 GB），Redis 重启时重放要多花一些时间。
+
 **不要**直接给已有数据的实例加 `--appendonly yes` 重启：AOF 开着时 Redis 只从 AOF 加载，没有 AOF 文件就以空库启动
-（Redis 7 实测），dump.rdb 里的一切都不会被读。脚本第一次发现「有 dump.rdb、没有 appendonlydir」时先按 RDB 启动，
-加载完再在线 `CONFIG SET appendonly yes` 让 Redis 把内存写成 AOF，之后的启动直接从 AOF 加载。
+（Redis 7 实测），dump.rdb 里的一切都不会被读。脚本第一次发现「有 dump.rdb、没有 AOF」时先按 RDB 启动，
+加载完再在线 `CONFIG SET appendonly yes` 让 Redis 把内存写成 AOF，等它写完才把快照关掉，之后的启动直接从 AOF 加载。
 
-生产机的 compose 在主机上，不随代码更新。手动切换：
+生产机的 compose 在主机上，不随代码更新。在线切换（不用重启 Redis）：
 
 ```
-docker compose exec redis redis-cli -s /data/redis.sock config set appendonly yes
-docker compose exec redis redis-cli -s /data/redis.sock info persistence | grep aof_rewrite_in_progress   # 等它变 0
-ls <redis 数据卷>/appendonlydir                                                                         # 确认已生成
+R="docker compose exec redis redis-cli -s /data/redis.sock"
+$R config set appendonly yes                                  # 已经是 yes 的跳过
+$R info persistence | grep aof_rewrite_in_progress            # 等它变 0
+ls <redis 数据卷>/appendonlydir                               # 确认 manifest 已生成
+$R config set save ""                                         # AOF 就绪之后再关快照
+$R config set auto-aof-rewrite-percentage 1000
+$R config set auto-aof-rewrite-min-size 256mb
 ```
 
-然后把 compose 里 redis 的 command 换成 `compose.sample.yaml` 那样（或在原命令后加 `--appendonly yes --appendfsync everysec`），
-下次重启生效。`failed_jobs` 表由 `queue:prune-failed --hours=720` 每天 3:30 清理，保留 30 天。
+然后把 compose 里 redis 的 command 换成 `compose.sample.yaml` 那样，或在原命令上写全
+`--save "" --appendonly yes --appendfsync everysec --auto-aof-rewrite-percentage 1000 --auto-aof-rewrite-min-size 256mb`，
+下次重启沿用。`failed_jobs` 表由 `queue:prune-failed --hours=720` 每天 3:30 清理，保留 30 天。
+
+## 磁盘写入（SSD 寿命）
+
+面板的写入模式是「大量很小的计数累加」：每个在线用户每次上报都要改 `v2_user` 和 `v2_stat_user` 各一行。
+这类负载对消费级 SSD 很伤，上面几节的做法都是为了少写盘。部署时数据库这边还有几项要看（MySQL 8，均可在线
+`SET PERSIST`）：
+
+| 配置 | 建议 | 说明 |
+|---|---|---|
+| `innodb_redo_log_capacity` | 至少几 GB | 默认 100 MB 时 InnoDB 被迫不停刷脏页，同样的流量多写几倍。生产 2026-11-27 前就是这样，MySQL 一天写 1.7 TB |
+| `innodb_flush_log_at_trx_commit` | 2 | 每秒落盘一次，不再每笔提交都 fsync；MySQL 进程崩溃不丢，整机断电最多丢 1 秒 |
+| `sync_binlog` | 1000 | 同上，binlog 不再每笔 fsync |
+| `binlog_row_image` | MINIMAL | 没有从库、不用依赖完整行镜像的工具时，binlog 只记主键和改动的列 |
+| `innodb_max_dirty_pages_pct_lwm` | 30 | 脏页少于缓冲池 30% 时不主动预刷，同一页上的多次修改合成一次落盘 |
+
+这台机器上「谁在写盘」的量法：`/proc/<pid>/io` 的 `write_bytes` 差值看进程，`performance_schema.file_summary_by_event_name`
+和 `file_summary_by_instance` 差值看 MySQL 的 redo / 数据页 / binlog 和各张表，
+`table_io_waits_summary_by_index_usage` 看哪些索引只写不读；Redis 用 `info persistence` 的 `rdb_saves`、
+`aof_rewrites` 和 AOF 增量文件按「命令 + 键前缀」统计字节数。
 
 ## Octane / Swoole（`config/octane.php`）
 

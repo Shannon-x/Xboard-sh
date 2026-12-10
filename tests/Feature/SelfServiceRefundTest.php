@@ -1548,6 +1548,62 @@ class SelfServiceRefundTest extends TestCase
         $this->bot('POST', '/digested', ['date' => 'tomorrow'])->assertStatus(422);
     }
 
+    public function test_pending_list_pages_through_everything_still_open(): void
+    {
+        admin_setting(['refund_bot_token' => self::BOT_TOKEN, 'refund_tg_chat_id' => '-100555']);
+        $this->staff();
+        $service = new RefundService();
+        $ids = [];
+        foreach ([1800, 1560, 1830, 2746, 2080, 4160, 3120] as $amount) {
+            $user = $this->user();
+            $ids[] = $this->coolOff($service->request($user, $this->paidOrder($user, ['total_amount' => $amount]), qr: $this->qr()))->id;
+        }
+        // 还在冷静期的不算（群里看不到），合计里也没有它
+        $fresh = $this->user();
+        $service->request($fresh, $this->paidOrder($fresh, ['total_amount' => 9900]), qr: $this->qr());
+        admin_setting(['refund_cancel_minutes' => 10]);
+        // 冷静期到点的这一轮同步把它们交给群
+        $this->bot('GET', '/sync')->assertStatus(200)->assertJsonCount(7, 'data.cards');
+
+        // 老机器人不带分页参数：和以前一样，一次最多 10 张
+        $all = $this->bot('GET', '/pending', ['tg_id' => 900001])->assertStatus(200)
+            ->assertJsonPath('data.total', 7)
+            ->assertJsonPath('data.amount', 17296)
+            ->assertJsonPath('data.page', 1)
+            ->assertJsonPath('data.per_page', 10)
+            ->json('data.cards');
+        $this->assertSame($ids, array_column($all, 'id'), '最早的在前');
+
+        // 一页 3 张：第 2 页是第 4–6 张，第 3 页只剩最后一张；合计始终是全部的
+        $this->bot('GET', '/pending', ['tg_id' => 900001, 'page' => 2, 'per_page' => 3])
+            ->assertJsonPath('data.page', 2)->assertJsonPath('data.amount', 17296)
+            ->assertJsonPath('data.cards.*.id', array_slice($ids, 3, 3));
+        $this->bot('GET', '/pending', ['tg_id' => 900001, 'page' => 3, 'per_page' => 3])
+            ->assertJsonPath('data.cards.*.id', [$ids[6]]);
+
+        // 翻页期间处理完了几张，页数变少：要的那页不存在就给最后一页；乱填的页码、页大小收回到范围里
+        $service->complete(RefundRequest::find($ids[6]), RefundOperator::fromAdmin(User::where('telegram_id', 900001)->firstOrFail()));
+        $this->bot('GET', '/pending', ['tg_id' => 900001, 'page' => 3, 'per_page' => 3])
+            ->assertJsonPath('data.total', 6)->assertJsonPath('data.amount', 17296 - 3120)
+            ->assertJsonPath('data.page', 2)->assertJsonPath('data.cards.*.id', array_slice($ids, 3, 3));
+        $this->bot('GET', '/pending', ['tg_id' => 900001, 'page' => 'abc', 'per_page' => 999])
+            ->assertJsonPath('data.page', 1)->assertJsonPath('data.per_page', 10)->assertJsonCount(6, 'data.cards');
+        $this->bot('GET', '/pending', ['tg_id' => 900001, 'page' => -4, 'per_page' => 0])
+            ->assertJsonPath('data.page', 1)->assertJsonPath('data.per_page', 1)->assertJsonPath('data.cards.*.id', [$ids[0]]);
+
+        // 每日汇总也带合计
+        admin_setting([RefundQueue::DIGEST_SETTING => date('Y-m-d', strtotime('-1 day'))]);
+        $this->bot('GET', '/sync')->assertJsonPath('data.digest.total', 6)->assertJsonPath('data.digest.amount', 17296 - 3120);
+
+        // 一张都没有：第 1 页、合计 0
+        $operator = RefundOperator::fromAdmin(User::where('telegram_id', 900001)->firstOrFail());
+        foreach (array_slice($ids, 0, 6) as $id) {
+            $service->complete(RefundRequest::find($id), $operator);
+        }
+        $this->bot('GET', '/pending', ['tg_id' => 900001, 'page' => 5, 'per_page' => 5])
+            ->assertJsonPath('data.total', 0)->assertJsonPath('data.amount', 0)->assertJsonPath('data.page', 1)->assertJsonPath('data.cards', []);
+    }
+
     public function test_only_orders_paid_through_epay_or_balance_can_be_refunded(): void
     {
         $usdt = Payment::create([

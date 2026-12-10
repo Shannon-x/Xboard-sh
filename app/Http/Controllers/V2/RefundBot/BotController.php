@@ -39,6 +39,9 @@ use Illuminate\Support\Facades\Validator;
  */
 class BotController extends Controller
 {
+    /** /pending 一页最多几张（老机器人不带 per_page，一次拿这么多） */
+    private const PENDING_PAGE_MAX = 10;
+
     /**
      * 轮询入口：该补发 / 该改的卡片、该催办的单、以及机器人要用的设置。
      * 没绑定通知群时不下发卡片（机器人没地方发），也不把冷静期到点的申请交出去；绑定后积压的会一次补齐。
@@ -164,16 +167,27 @@ class BotController extends Controller
         return $this->ok(['card' => RefundPresenter::groupCard($refund)]);
     }
 
-    /** /pending：群里还没处理完的单（最早的在前） */
+    /**
+     * /pending：群里还没处理完的单（撤回待确认最前，其余最早的在前），按页取，机器人用上一页 / 下一页翻。
+     * `page` 从 1 起，超过最后一页按最后一页给（翻页期间有单处理完了，页数会变少）；
+     * `per_page` 1–10，默认 10（老机器人不带这两项，拿到的和以前一样是前 10 张）。
+     * `amount` 是全部没处理完的单要原路退回的合计（分），不只是这一页。
+     */
     public function pending(Request $request): JsonResponse
     {
         if ($denied = $this->requireOperator($request)) {
             return $denied;
         }
         $query = RefundRequest::forGroup()->whereIn('status', RefundRequest::OPEN);
+        $total = (int) (clone $query)->count();
+        $perPage = max(1, min(self::PENDING_PAGE_MAX, (int) $request->input('per_page', self::PENDING_PAGE_MAX)));
+        $page = max(1, min((int) ceil(max($total, 1) / $perPage), (int) $request->input('page', 1)));
         return $this->ok([
-            'total' => (int) (clone $query)->count(),
-            'cards' => RefundPresenter::groupCards(RefundQueue::ordered($query)->limit(10)->get()),
+            'total' => $total,
+            'amount' => (int) (clone $query)->sum('amount_cash'),
+            'page' => $page,
+            'per_page' => $perPage,
+            'cards' => RefundPresenter::groupCards(RefundQueue::ordered($query)->forPage($page, $perPage)->get()),
         ]);
     }
 

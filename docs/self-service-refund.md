@@ -166,9 +166,10 @@
 - `GET sync` 先把冷静期到点的申请交出来，再返回该发 / 该改的卡片、该催办的单、通知群设置。机器人按 `poll_seconds` 轮询
 - `POST ack` `{id, version, chat_id?, message_id?}` 卡片已发出 / 已改好
 - `POST reminded` `{ids}`
-- 每日汇总：每天 0 点（面板时区）之后的第一次 `sync` 带 `digest` `{date, total, cards}`：群里还没处理完的单（最多 10 张，和卡片一样只有付款信息）。机器人发到通知群后 `POST digested` `{date}`；当天不再下发。没有没处理完的单时不下发、直接记成当天已发。日期记在站点设置 `refund_digest_date`，机器人重启、换机器都不会重发；第一次上线只记下当天，从第二天 0 点开始
+- 每日汇总：每天 0 点（面板时区）之后的第一次 `sync` 带 `digest` `{date, total, amount, cards}`：群里还没处理完的单（最多 10 张，和卡片一样只有付款信息；`amount` 是全部没处理完的单要原路退回的合计，单位分）。机器人发到通知群后 `POST digested` `{date}`；当天不再下发。没有没处理完的单时不下发、直接记成当天已发。日期记在站点设置 `refund_digest_date`，机器人重启、换机器都不会重发；第一次上线只记下当天，从第二天 0 点开始
 - `POST action` `{id, action: claim|release|complete|withdraw|bounce, tg_id, tg_name, gateway_refund_no?, code?, text?}`；`withdraw` 是确认撤回；`bounce` 是群里退回，`code` 必填（`qr_invalid` / `qr_unpayable` / `bounced`），`bounced` 时 `text` 是自己写的理由
 - `GET pending | lookup?q=`（订单号 / 系统单号 / 接口单号 / 退款单号，或 `?id=`）`| operator`（都带 `tg_id`）
+- `pending` 按页取：`page`（从 1 起，超过最后一页按最后一页给）、`per_page`（1–10，默认 10），回 `{total, amount, page, per_page, cards}`；`amount` 是全部没处理完的单的合计（分），不只是这一页。机器人的待处理清单一页 5 笔，用上一页 / 下一页按钮翻（编辑原消息）
 - `GET qr?id=` 收款码图片本身（`image/jpeg`），只给群里看得到的单。卡片上 `has_qr` 为真时机器人取一次，以图片 + 说明文字发出
 - `GET stats | settings`、`POST settings` `{tg_id, changes}`、`POST bind` `{tg_id, chat_id, thread_id?}`（仅面板管理员）
 

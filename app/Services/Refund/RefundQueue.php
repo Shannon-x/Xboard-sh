@@ -23,7 +23,7 @@ final class RefundQueue
      * 机器人发出后调 /digested 记下日期。没有要提醒的单时直接记成今天已发，不打扰群。
      * 第一次（还没有记录）只记下今天，从明天 0 点开始发：刚上线那一刻不要突然冒一条。
      *
-     * @return array{date: string, total: int, cards: list<array<string, mixed>>}|null
+     * @return array{date: string, total: int, amount: int, cards: list<array<string, mixed>>}|null
      */
     public static function dueDigest(int $limit = 10): ?array
     {
@@ -48,6 +48,8 @@ final class RefundQueue
         return [
             'date' => $today,
             'total' => $total,
+            // 全部没处理完的单要原路退回的合计（分），机器人写在汇总的标题下面
+            'amount' => (int) (clone $query)->sum('amount_cash'),
             'cards' => RefundPresenter::groupCards(self::ordered($query)->limit($limit)->get()),
         ];
     }

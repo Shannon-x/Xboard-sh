@@ -39,12 +39,18 @@ final class AbuseReport
                     $peaks[$uid] = max($peaks[$uid] ?? 0, $value);
                 }
             }
+            // 每个人按自己套餐的阈值数：某个套餐单独设过阈值时，「1 倍」这一列才和实际会命中的人数对得上
+            $plans = $config->hasPlanOverrides($metric) ? $features->plans(array_keys($peaks)) : [];
             $users = [];
             foreach (self::MULTIPLES as $multiple) {
-                $line = $threshold * $multiple;
-                $users[(string) $multiple] = $threshold > 0
-                    ? count(array_filter($peaks, static fn(int $v) => $v >= $line))
-                    : 0;
+                $n = 0;
+                foreach ($peaks as $uid => $value) {
+                    $own = $config->threshold($metric, $plans[$uid] ?? null);
+                    if ($own > 0 && $value >= $own * $multiple) {
+                        $n++;
+                    }
+                }
+                $users[(string) $multiple] = $n;
             }
             $out[] = [
                 'metric' => $metric,

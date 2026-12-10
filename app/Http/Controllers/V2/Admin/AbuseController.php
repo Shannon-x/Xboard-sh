@@ -6,6 +6,8 @@ use App\Http\Controllers\Controller;
 use App\Models\AbuseAlert;
 use App\Models\AbuseExemption;
 use App\Models\AccessLogFile;
+use App\Models\Plan;
+use App\Models\Server;
 use App\Models\User;
 use App\Services\Abuse\AbuseAlertPresenter;
 use App\Services\Abuse\AbuseConfig;
@@ -38,6 +40,27 @@ class AbuseController extends Controller
             ->pluck('n', 'rule');
         $since = now()->getTimestamp() - 86400;
 
+        // 套餐单独设的阈值、按节点豁免的规则，带上名字给「规则与试算」直接显示
+        $raw = $config->toAdminArray();
+        $planNames = Plan::query()->whereIn('id', array_column($raw['abuse_plan_overrides'], 'plan_id'))->pluck('name', 'id');
+        $planOverrides = [];
+        foreach ($raw['abuse_plan_overrides'] as $row) {
+            $unit = AbuseRule::METRICS[$row['metric']][3];
+            $planOverrides[$row['metric']][] = [
+                'plan_id' => $row['plan_id'],
+                'plan_name' => $planNames[$row['plan_id']] ?? null,
+                'value' => $row['value'],
+                'text' => $row['value'] > 0 ? AbuseRule::format($row['metric'], $unit === 'GB' ? $row['value'] * AbuseConfig::GB : $row['value']) : '不看',
+            ];
+        }
+        $nodeNames = Server::query()->whereIn('id', array_column($raw['abuse_node_exempt'], 'node_id'))->pluck('name', 'id');
+        $exemptNodes = [];
+        foreach ($raw['abuse_node_exempt'] as $row) {
+            foreach ($row['rules'] as $rule) {
+                $exemptNodes[$rule][] = ['node_id' => $row['node_id'], 'node_name' => $nodeNames[$row['node_id']] ?? null];
+            }
+        }
+
         $rules = [];
         foreach (AbuseRule::LABELS as $rule => $label) {
             $metrics = [];
@@ -51,7 +74,8 @@ class AbuseController extends Controller
                     'threshold' => $config->threshold($metric),
                     'threshold_text' => $config->threshold($metric) > 0 ? AbuseRule::format($metric, $config->threshold($metric)) : null,
                     // 这条判定靠访问记录，只覆盖 Rust 节点
-                    'needs_access_log' => $meta[1] === 'hour' || $metric === 'share_daily',
+                    'needs_access_log' => AbuseRule::needsAccessLog($metric),
+                    'plan_overrides' => $planOverrides[$metric] ?? [],
                 ];
             }
             $rules[] = [
@@ -59,6 +83,8 @@ class AbuseController extends Controller
                 'label' => $label,
                 'enable' => $config->rules[$rule],
                 'open' => (int) ($open[$rule] ?? 0),
+                'node_exemptable' => in_array($rule, AbuseRule::NODE_EXEMPTABLE, true),
+                'exempt_nodes' => $exemptNodes[$rule] ?? [],
                 'metrics' => $metrics,
             ];
         }
@@ -72,6 +98,7 @@ class AbuseController extends Controller
             'open' => (int) $open->sum(),
             'new_24h' => AbuseAlert::query()->where('first_at', '>=', $since)->count(),
             'users_24h' => AbuseAlert::query()->where('first_at', '>=', $since)->distinct()->count('user_id'),
+            'watch_entries' => count($config->watch['domains']) + count($config->watch['keywords']) + count($config->watch['ips']),
             'unscanned_batches' => AccessLogFile::query()->whereNull('abuse_scanned_at')->count(),
             'last_scanned_at' => (int) AccessLogFile::query()->where('abuse_scanned_at', '>', 0)->max('abuse_scanned_at'),
             'rules' => $rules,

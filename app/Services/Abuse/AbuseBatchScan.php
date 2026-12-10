@@ -26,6 +26,8 @@ namespace App\Services\Abuse;
  *   trackers     连 tracker 的次数
  *   sources      客户端 IP => 连接数
  *   prefixes     客户端网段 => true（IPv4 取 /24，IPv6 取 /48）
+ *   watch        访问名单网站的次数（长连接的中途上报也算：连接还开着就是还在访问）
+ *   watchTargets 名单里的目标 => 次数
  *
  * 目标是域名的连接只参与连接数、发信和 tracker 的判定：扫描和 P2P 的特征是直接连 IP。
  */
@@ -37,24 +39,75 @@ final class AbuseBatchScan
     /** 最多为多少个 IP 记它被连通过的端口 */
     private const PORT_HOSTS_CAP = 2000;
 
+    /** 记住多少个目标「在不在名单里」，同一批里目标大量重复 */
+    private const WATCH_CACHE = 50000;
+
     /** @var array<string,string> */
     private array $prefixes = [];
+    /** @var array<string,bool> */
+    private array $watchCache = [];
+    private readonly bool $watching;
 
     /**
      * @param array<int,true> $sensitivePorts
      * @param array<int,true> $mailPorts
      * @param array<int,true> $trackerPorts
+     * @param array{domains:array<string,true>,keywords:string[],ips:array<string,true>} $watch 名单网站，见 AbuseConfig::watchList
      */
     public function __construct(
         private readonly array $sensitivePorts,
         private readonly array $mailPorts,
         private readonly array $trackerPorts,
+        private readonly array $watch = ['domains' => [], 'keywords' => [], 'ips' => []],
     ) {
+        $this->watching = $watch['domains'] !== [] || $watch['keywords'] !== [] || $watch['ips'] !== [];
     }
 
     public static function fromConfig(AbuseConfig $config): self
     {
-        return new self($config->sensitivePorts, $config->mailPorts, $config->trackerPorts);
+        // 规则关着或阈值填了 0 时不比对名单，省下每行一次查找
+        $watch = $config->minThreshold('watch_hits') > 0 ? $config->watch : ['domains' => [], 'keywords' => [], 'ips' => []];
+        return new self($config->sensitivePorts, $config->mailPorts, $config->trackerPorts, $watch);
+    }
+
+    /** 目标在不在名单里：域名连同子域名、关键字、IP 原样 */
+    public function watched(string $host): bool
+    {
+        if (!$this->watching || $host === '') {
+            return false;
+        }
+        if (isset($this->watchCache[$host])) {
+            return $this->watchCache[$host];
+        }
+        if (count($this->watchCache) >= self::WATCH_CACHE) {
+            $this->watchCache = [];
+        }
+        return $this->watchCache[$host] = $this->matchWatch($host);
+    }
+
+    private function matchWatch(string $host): bool
+    {
+        if (self::isIp($host)) {
+            return isset($this->watch['ips'][$host]);
+        }
+        $host = strtolower($host);
+        $suffix = $host;
+        while (true) {
+            if (isset($this->watch['domains'][$suffix])) {
+                return true;
+            }
+            $dot = strpos($suffix, '.');
+            if ($dot === false) {
+                break;
+            }
+            $suffix = substr($suffix, $dot + 1);
+        }
+        foreach ($this->watch['keywords'] as $keyword) {
+            if (str_contains($host, $keyword)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -84,11 +137,17 @@ final class AbuseBatchScan
                 $u['prefixes'][$this->prefixes[$source] ??= self::prefix($source)] = true;
             }
 
+            $host = $cols[4];
+            if ($this->watching && $this->watched($host)) {
+                $u['watch']++;
+                if (isset($u['watchTargets'][$host]) || count($u['watchTargets']) < self::SET_CAP) {
+                    $u['watchTargets'][$host] = ($u['watchTargets'][$host] ?? 0) + 1;
+                }
+            }
             if ($cols[10] === '0') {
                 unset($u);
                 continue;
             }
-            $host = $cols[4];
             $port = (int) $cols[5];
             $target = "{$host}:{$port}";
             $u['conns']++;
@@ -143,6 +202,7 @@ final class AbuseBatchScan
         return [
             'conns' => 0, 'targets' => [], 'sens' => [], 'sensTargets' => [], 'sensPorts' => [], 'silent' => [],
             'ports' => [], 'mail' => 0, 'mailHosts' => [], 'peers' => [], 'trackers' => 0, 'sources' => [], 'prefixes' => [],
+            'watch' => 0, 'watchTargets' => [],
         ];
     }
 

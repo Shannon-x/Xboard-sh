@@ -214,7 +214,8 @@ class RefundRequest extends Model
     }
 
     /**
-     * 允许重新申请时，重新申请的截止时间：和第一次申请同一个时间窗（付款时间 + 时间窗），不因被拒绝而延长。
+     * 允许重新申请时，重新申请的截止时间：和第一次申请同一个时间窗（付款时间 + 时间窗），不因被拒绝而延长；
+     * 管理员用 refund:extend 给这张订单延期过的，按延期后的时间（见 RefundEligibility::deadlineFor）。
      * 不允许重新申请的返回 null；返回的时间可能已经过了（那就不能再申请了）。
      */
     public function resubmitUntil(int $windowSeconds): ?int
@@ -222,7 +223,13 @@ class RefundRequest extends Model
         if (!$this->allowsResubmit() || (int) $this->paid_at <= 0) {
             return null;
         }
-        return (int) $this->paid_at + $windowSeconds;
+        return max((int) $this->paid_at + $windowSeconds, $this->orderExtendedUntil());
+    }
+
+    /** 订单上管理员放宽的申请截止时间（refund:extend），没延期是 0 */
+    public function orderExtendedUntil(): int
+    {
+        return (int) (Order::whereKey($this->order_id)->value('refund_extended_until') ?? 0);
     }
 
     /** 用户现在还能不能自己撤销 */

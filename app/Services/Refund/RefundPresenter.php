@@ -116,8 +116,8 @@ final class RefundPresenter
             'goes_to_group' => (int) $refund->amount_cash > 0,
             'in_group' => $refund->visibleToGroup(),
             'window_hours' => (int) $refund->window_hours,
-            // 付款后可申请退款的截止时间（按现在的设置）：以「收款码无效」拒绝后用户重新申请也得在这之前
-            'apply_deadline' => (int) $refund->paid_at > 0 ? (int) $refund->paid_at + RefundSettings::fromSettings()->windowSeconds() : null,
+            // 付款后可申请退款的截止时间（按现在的设置，含 refund:extend 的延期）：以「收款码无效」拒绝后用户重新申请也得在这之前
+            'apply_deadline' => RefundEligibility::deadlineFrom((int) $refund->paid_at, $refund->orderExtendedUntil()),
             'traffic_used' => (int) $refund->traffic_used,
             'traffic_limit' => (int) $refund->traffic_limit,
             'reason' => $refund->reason,

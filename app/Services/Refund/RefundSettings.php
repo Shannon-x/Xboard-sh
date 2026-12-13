@@ -21,6 +21,11 @@ final class RefundSettings
     /** 冷静期：用户提交后多少分钟内可以自己撤销，期间申请不发到群里。0 = 提交即发、不能撤销 */
     public const DEFAULT_CANCEL_MINUTES = 10;
     public const DEFAULT_POLL_SECONDS = 5;
+    /**
+     * 退款次数按多少天滚动计算：最近这么多天里（按退款申请的提交时间）已退款的单数到了 refund_max_per_user 就不能再退。
+     * 默认 30 天、每次 1 单，即距上一次退款满 30 天才能再退。0 = 不按天数，终身累计（改之前的规则）
+     */
+    public const DEFAULT_QUOTA_DAYS = 30;
 
     /**
      * 「订单类型」设置里能选的类型：新购、续费（后台页面是一个「含续费」勾选框，存的就是这两个）。
@@ -43,6 +48,7 @@ final class RefundSettings
         'refund_order_types.*' => 'integer|in:1,2',
         'refund_upgrade' => 'nullable|boolean',
         'refund_max_per_user' => 'nullable|integer|min:0|max:100',
+        'refund_quota_days' => 'nullable|integer|min:0|max:3650',
         'refund_fee_refundable' => 'nullable|boolean',
         'refund_remind_hours' => 'nullable|integer|min:0|max:168',
         'refund_cancel_minutes' => 'nullable|integer|min:0|max:1440',
@@ -78,6 +84,8 @@ final class RefundSettings
          * 后台没有按钮，只是识别出问题时的应急开关：v2_settings 写 refund_qr_scan = 0 就退回只检查是不是图片
          */
         public readonly bool $qrScan = true,
+        /** 退款次数的滚动周期（天），见 DEFAULT_QUOTA_DAYS；0 = 终身累计 */
+        public readonly int $quotaDays = self::DEFAULT_QUOTA_DAYS,
     ) {
     }
 
@@ -110,6 +118,7 @@ final class RefundSettings
             botTokenSet: self::botToken() !== '',
             upgrade: (bool) (int) admin_setting('refund_upgrade', 0),
             qrScan: (bool) (int) admin_setting('refund_qr_scan', 1),
+            quotaDays: max(0, min(3650, (int) admin_setting('refund_quota_days', self::DEFAULT_QUOTA_DAYS))),
         );
     }
 
@@ -118,6 +127,12 @@ final class RefundSettings
     {
         $token = trim((string) admin_setting('refund_bot_token', ''));
         return strlen($token) >= 32 ? $token : '';
+    }
+
+    /** 次数限制从什么时候算起（申请提交时间不早于它的已退款单才计数）；终身累计时返回 null */
+    public function quotaSince(int $now): ?int
+    {
+        return $this->quotaDays > 0 ? $now - $this->quotaDays * 86400 : null;
     }
 
     public function windowSeconds(): int
@@ -158,6 +173,7 @@ final class RefundSettings
             'refund_order_types' => $this->orderTypes,
             'refund_upgrade' => $this->upgrade,
             'refund_max_per_user' => $this->maxPerUser,
+            'refund_quota_days' => $this->quotaDays,
             'refund_fee_refundable' => $this->feeRefundable,
             'refund_remind_hours' => $this->remindHours,
             'refund_cancel_minutes' => $this->cancelMinutes,
@@ -186,6 +202,8 @@ final class RefundSettings
             // 网关实付部分只认易支付（支付宝、微信），USDT 等不能自助退款；纯余额支付的照常可以退
             'epay_only' => true,
             'max_per_user' => $this->maxPerUser,
+            // 次数按最近多少天滚动算（0 = 终身累计）：默认每 30 天 1 次，距上次退款满 30 天可以再退
+            'quota_days' => $this->quotaDays,
             // 提交后多少分钟内可以自己撤销（0 = 提交后不能撤销），前端在确认框里要说清楚
             'cancel_minutes' => $this->cancelMinutes,
             'reasons' => \App\Models\RefundRequest::REASONS,
@@ -208,6 +226,8 @@ final class RefundSettings
             'refund_traffic_limit_bytes' => $this->trafficLimitBytes(),
             'refund_traffic_percent' => $this->trafficPercent,
             'refund_max_per_user' => $this->maxPerUser,
+            // 次数按最近多少天滚动算，0 = 终身累计；默认 30 天 1 次
+            'refund_quota_days' => $this->quotaDays,
             // 1 = 新购，2 = 续费（普通套餐）
             'refund_order_types' => $this->orderTypes,
             // 套餐变更（补差价换套餐）也能退：退这一单实付的差价，账户回到换之前的套餐

@@ -126,6 +126,9 @@ class RefundController extends Controller
         $reason = $e->reason;
         $code = str_starts_with($reason, 'not_eligible:') ? substr($reason, strlen('not_eligible:')) : $reason;
         $message = self::MESSAGES[$code] ?? $e->getMessage();
+        if ($code === 'quota_reached' && ($days = RefundSettings::fromSettings()->quotaDays) > 0) {
+            $message = "距上次自助退款不满 {$days} 天，暂时不能再申请";
+        }
         return $this->fail([400, $message], ['reason' => $code]);
     }
 }

@@ -256,6 +256,7 @@ class SelfServiceRefundTest extends TestCase
             ->assertJsonPath('data.refund_traffic_limit_bytes', self::GB)
             ->assertJsonPath('data.refund_traffic_percent', 10)
             ->assertJsonPath('data.refund_max_per_user', 1)
+            ->assertJsonPath('data.refund_quota_days', 30)
             ->assertJsonPath('data.refund_order_types', [1])
             ->assertJsonPath('data.refund_payg', 1)
             ->assertJsonPath('data.refund_epay_only', 1);
@@ -501,10 +502,95 @@ class SelfServiceRefundTest extends TestCase
         }
         $this->assertSame(500, (int) $user->fresh()->balance);
 
-        // 退过款的订单不能再申请；每人一次的上限生效
+        // 退过款的订单不能再申请；30 天一次的上限生效
         $this->assertSame('already_refunded', RefundEligibility::check($user->fresh(), $order)['reason']);
         $second = $this->paidOrder($user->fresh());
         $this->assertSame('quota_reached', RefundEligibility::check($user->fresh(), $second)['reason']);
+    }
+
+    /** 走完整流程退成一张：申请 → 认领 → 已退款 */
+    private function refundedOnce(User $user): RefundRequest
+    {
+        $service = new RefundService();
+        $refund = $service->request($user->fresh(), $this->paidOrder($user->fresh()), qr: $this->qr());
+        $operator = RefundOperator::fromAdmin($this->staff(['telegram_id' => random_int(100000, 999999)]));
+        return $service->complete($service->claim($refund, $operator), $operator);
+    }
+
+    public function test_refund_quota_rolls_over_thirty_days_from_the_last_refund(): void
+    {
+        $day = 86400;
+        $user = $this->user();
+        $first = $this->refundedOnce($user);
+        $order = $this->paidOrder($user->fresh());
+
+        // 刚退过：不能再退，告诉用户哪天起可以
+        $check = RefundEligibility::check($user->fresh(), $order);
+        $this->assertSame('quota_reached', $check['reason']);
+        $this->assertSame((int) $first->fresh()->created_at + 30 * $day, $check['quota_until']);
+
+        // 上一次申请在 29 天前：还差一天
+        $at = time() - 29 * $day;
+        RefundRequest::whereKey($first->id)->update(['created_at' => $at]);
+        $check = RefundEligibility::check($user->fresh(), $order);
+        $this->assertSame('quota_reached', $check['reason']);
+        $this->assertSame($at + 30 * $day, $check['quota_until']);
+
+        Sanctum::actingAs($user->fresh());
+        $this->getJson('/api/v1/user/refund/check?trade_no=' . $order->trade_no)->assertStatus(200)
+            ->assertJsonPath('data.policy.max_per_user', 1)
+            ->assertJsonPath('data.policy.quota_days', 30)
+            ->assertJsonPath('data.eligibility.reason', 'quota_reached')
+            ->assertJsonPath('data.eligibility.quota_until', $at + 30 * $day);
+        $this->postJson('/api/v1/user/refund/apply', ['trade_no' => $order->trade_no, 'qr_code' => $this->qrScreenshotDataUrl()])
+            ->assertStatus(400)
+            ->assertJsonPath('data.reason', 'quota_reached')
+            ->assertJsonPath('message', '距上次自助退款不满 30 天，暂时不能再申请');
+
+        // 满 30 天：可以再退
+        RefundRequest::whereKey($first->id)->update(['created_at' => time() - 30 * $day - 60]);
+        $check = RefundEligibility::check($user->fresh(), $order);
+        $this->assertTrue($check['eligible']);
+        $this->assertNull($check['quota_until']);
+
+        // 设成 0 天就回到终身累计：多久以前退过的都算，没有「哪天起可以」
+        admin_setting(['refund_quota_days' => 0]);
+        $check = RefundEligibility::check($user->fresh(), $order);
+        $this->assertSame('quota_reached', $check['reason']);
+        $this->assertNull($check['quota_until']);
+
+        // 上限 2 次：周期里退过 2 次才拦，空出名额的时间按较早的那一次算
+        admin_setting(['refund_quota_days' => 30, 'refund_max_per_user' => 2]);
+        $this->assertTrue(RefundEligibility::check($user->fresh(), $order)['eligible'], '30 天前那次已滑出周期');
+        RefundRequest::whereKey($first->id)->update(['created_at' => time() - 20 * $day]);
+        $this->assertTrue(RefundEligibility::check($user->fresh(), $order)['eligible'], '周期里只有 1 次');
+        $second = $this->refundedOnce($user);
+        RefundRequest::whereKey($second->id)->update(['created_at' => time() - 5 * $day]);
+        $third = $this->paidOrder($user->fresh());
+        $check = RefundEligibility::check($user->fresh(), $third);
+        $this->assertSame('quota_reached', $check['reason']);
+        $this->assertSame((int) $first->fresh()->created_at + 30 * $day, $check['quota_until']);
+    }
+
+    public function test_refunds_that_did_not_pay_out_do_not_count_toward_the_quota(): void
+    {
+        $user = $this->user();
+        $service = new RefundService();
+        $operator = RefundOperator::fromAdmin($this->staff());
+
+        // 被拒绝的
+        $rejected = $service->request($user->fresh(), $this->paidOrder($user->fresh()), qr: $this->qr());
+        $service->reject($rejected, $operator, 'not_eligible');
+        // 用户自己撤销的
+        $cancelled = $service->request($user->fresh(), $this->paidOrder($user->fresh()), qr: $this->qr());
+        $service->cancel($user->fresh(), $cancelled);
+        $this->assertSame(
+            [RefundRequest::STATUS_REJECTED, RefundRequest::STATUS_CANCELLED],
+            [$rejected->fresh()->status, $cancelled->fresh()->status],
+        );
+
+        $order = $this->paidOrder($user->fresh());
+        $this->assertTrue(RefundEligibility::check($user->fresh(), $order)['eligible'], '没退成的不算一次');
     }
 
     public function test_rejecting_restores_the_plan_and_the_order_cannot_be_requested_again(): void

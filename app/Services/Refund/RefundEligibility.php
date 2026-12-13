@@ -28,7 +28,9 @@ use App\Services\Payg\PaygConfig;
  *   window_passed       超过了可申请的时间（付款时间 + 时间窗；管理员用 refund:extend 给这张订单延期过的，按更晚的那个）
  *   account_restricted  账户被封禁
  *   other_in_progress   该用户有另一笔退款在处理
- *   quota_reached       已达到每位用户的退款次数上限
+ *   quota_reached       已达到每位用户的退款次数上限：最近 refund_quota_days 天（默认 30）里已退款的单数到了
+ *                       refund_max_per_user（默认 1），即距上次退款不满 30 天；结果里的 quota_until 是可以再申请的时间。
+ *                       refund_quota_days = 0 时按终身累计（quota_until 为 null）
  *   no_snapshot         订单没有开通快照（功能上线前开通的订单）
  *   pending_order       之后还有未支付的订单，先取消它
  *   superseded          之后又有新的订单生效，账户已不是这张订单开通后的样子
@@ -53,7 +55,7 @@ final class RefundEligibility
 
     /**
      * @return array{eligible: bool, reason: ?string, window_hours: int, deadline_at: ?int,
-     *     traffic_used: ?int, traffic_limit: int, amount_total: int, amount_cash: int,
+     *     traffic_used: ?int, traffic_limit: int, quota_until: ?int, amount_total: int, amount_cash: int,
      *     amount_handling: int, amount_balance: int}
      */
     public static function check(User $user, Order $order, ?RefundSettings $settings = null): array
@@ -69,6 +71,7 @@ final class RefundEligibility
             'deadline_at' => self::deadlineFor($order, $settings),
             'traffic_used' => null,
             'traffic_limit' => $settings->trafficLimitFor(RefundTraffic::purchasedBytes($order)),
+            'quota_until' => null,
         ] + $amounts;
         $deny = static fn (string $reason): array => ['reason' => $reason] + $result;
 
@@ -114,11 +117,8 @@ final class RefundEligibility
         if (RefundRequest::hasOpenFor((int) $user->id)) {
             return $deny('other_in_progress');
         }
-        if ($settings->maxPerUser > 0
-            // 同一邮箱以前注销掉的账号退过的也算（见 ReturningUser）
-            && RefundRequest::whereIn('user_id', \App\Services\AccountDeletion\ReturningUser::lineage($user))
-                ->where('status', RefundRequest::STATUS_REFUNDED)->count() >= $settings->maxPerUser) {
-            return $deny('quota_reached');
+        if (($quota = self::quotaBlock($user, $settings)) !== false) {
+            return ['reason' => 'quota_reached', 'quota_until' => $quota] + $result;
         }
 
         $state = OrderOpenState::find($order->id);
@@ -154,6 +154,35 @@ final class RefundEligibility
         }
 
         return ['eligible' => true] + $result;
+    }
+
+    /**
+     * 次数限制：最近 refund_quota_days 天里（按退款申请的提交时间算）已经退成功的单数到了 refund_max_per_user，就不能再退。
+     * 只数「已退款」的单：被拒绝的、用户撤销的、群里退回的都没退钱，不算一次；还在处理中的单另由 other_in_progress 拦着。
+     * 同一邮箱以前注销掉的账号退过的也算（见 ReturningUser）。
+     *
+     * @return int|null|false 没到上限返回 false；到了返回可以再申请的时间（终身累计时没有这个时间，返回 null）
+     */
+    public static function quotaBlock(User $user, RefundSettings $settings, ?int $now = null): int|null|false
+    {
+        if ($settings->maxPerUser <= 0) {
+            return false;
+        }
+        $now ??= time();
+        $since = $settings->quotaSince($now);
+        $times = RefundRequest::whereIn('user_id', \App\Services\AccountDeletion\ReturningUser::lineage($user))
+            ->where('status', RefundRequest::STATUS_REFUNDED)
+            ->when($since !== null, fn ($q) => $q->where('created_at', '>', $since))
+            ->orderByDesc('created_at')
+            ->limit($settings->maxPerUser)
+            ->pluck('created_at')
+            ->map(fn ($at) => (int) $at)
+            ->all();
+        if (count($times) < $settings->maxPerUser) {
+            return false;
+        }
+        // 周期内最早计数的那一张滑出周期，次数就空出一个：上限 1 次时就是上一次申请的时间 + 30 天
+        return $since === null ? null : (int) end($times) + $settings->quotaDays * 86400;
     }
 
     /**

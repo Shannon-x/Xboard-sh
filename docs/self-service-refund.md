@@ -127,7 +127,7 @@ php artisan refund:extend <订单号> --clear             # 撤掉延期
 - 实付金额大于 0，且在付款后 `refund_window_hours` 小时内；
 - 网关实付的部分是用**易支付**（支付插件 `EPay`，即支付宝、微信）付的：群里的支付商只能退这一种，USDT 等其他网关付的单返回 `payment_unsupported`。纯余额支付（网关实付 0）退回余额、不经过支付商，照常可以退。收银台的支付方式列表（`getPaymentMethod`）每项带 `refundable`，前台据此决定账单里显示不显示退款说明；
 - 付款之后的已用流量不超过这张订单的流量上限：**这张订单买的流量 × `refund_traffic_percent`%，最多 `refund_traffic_limit_mb`**。默认 10%、封顶 50 GB：50 GB 的套餐可用 5 GB，100 GB 可用 10 GB，550 GB 以上一律 50 GB。买的流量看下单时的规格快照（自选流量按选的算），按量充值看这一笔买的 GB（`v2_payg_log.bytes`，档位赠送和首充赠送不算）。比例设 0、或者算不出买了多少（不限量、套餐已删）时用封顶；
-- 账户没被封禁；没有另一笔处理中的退款；已退款次数没到 `refund_max_per_user`；
+- 账户没被封禁；没有另一笔处理中的退款；最近 `refund_quota_days` 天（默认 30）里已退款的单数没到 `refund_max_per_user`（默认 1），即**距上一次退款满 30 天才能再退**。按退款申请的提交时间算、滚动计算（不按自然月）；只数「已退款」的单，被拒绝、用户撤销、群里退回的不算；同一邮箱注销前的老账号退过的也算。不满足时 `quota_reached`，资格里的 `quota_until` 是可以再申请的时间。`refund_quota_days` 设 0 回到终身累计；
 - 这张订单之后没有别的订单（未支付的要先取消，已生效的不能退）；
 - 这笔付款在网关核验里没有异常。
 
@@ -148,7 +148,8 @@ php artisan refund:extend <订单号> --clear             # 撤掉延期
 | `refund_traffic_percent` | 10 | 流量上限占这张订单所购流量的百分比；0 表示不按比例，一律用封顶 |
 | `refund_traffic_limit_mb` | 51200 | 流量上限的封顶（MB），默认 50 GB；0 表示一点没用才能退 |
 | `refund_order_types` | `[1]` | 1 新购、2 续费 |
-| `refund_max_per_user` | 1 | 每个用户最多成功退款几次，0 不限 |
+| `refund_max_per_user` | 1 | 每个用户在 `refund_quota_days` 天里最多成功退款几次，0 不限 |
+| `refund_quota_days` | 30 | 次数按最近多少天滚动算（按申请提交时间）；0 表示终身累计。后台页面还没有这一项（不改就是 30 天）；接口 `config/save` 和机器人设置接口都收这个键，或直接写 `v2_settings` |
 | `refund_fee_refundable` | 1 | 支付手续费是否一并退 |
 | `refund_cancel_minutes` | 10 | 冷静期：提交后多少分钟内用户可以撤销，期间不发群。0 表示提交即发、不能撤销 |
 | `refund_remind_hours` | 6 | 交到群里多久没处理催办一次，0 不催 |
@@ -169,7 +170,7 @@ php artisan refund:extend <订单号> --clear             # 撤掉延期
 
 失败时 `data.reason` 是原因代码（`window_passed`、`traffic_exceeded`、`in_progress`、`state_conflict`、`cancel_locked`、`qr_required`、`qr_invalid` …），前端按代码显示自己语言的文案。
 
-公共配置（`GET /api/v1/guest/comm/config`）在功能打开时带 `refund_enable`、`refund_window_hours`、`refund_traffic_percent`、`refund_traffic_limit_bytes`（封顶）、`refund_max_per_user`、`refund_order_types`、`refund_payg`（按量充值也能退）、`refund_epay_only`（只有支付宝、微信付款的单能退），前台据此显示「N 小时内符合条件全额退款」的宣传和条款；关着的时候只有 `refund_enable: 0`。
+公共配置（`GET /api/v1/guest/comm/config`）在功能打开时带 `refund_enable`、`refund_window_hours`、`refund_traffic_percent`、`refund_traffic_limit_bytes`（封顶）、`refund_max_per_user`、`refund_quota_days`（次数按多少天滚动算，0 = 终身）、`refund_order_types`、`refund_payg`（按量充值也能退）、`refund_epay_only`（只有支付宝、微信付款的单能退），前台据此显示「N 小时内符合条件全额退款」的宣传和条款；关着的时候只有 `refund_enable: 0`。
 
 后台（`/api/v2/{secure_path}/refund/*`）：`fetch`、`stats`、`detail`、`qr`（收款码的 data URL，按需取；列表和详情里只有 `has_qr`、`api_trade_no`）、`claim`、`release`、`complete`、`reject`、`reopen`、`config`、`config/save`、`config/token`。列表和详情带 `can_cancel`、`cancel_until`、`locked_at`、`goes_to_group`、`in_group`；`can_cancel` 为真时 `complete` 返回 `claim_first`。
 

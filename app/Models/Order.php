@@ -52,6 +52,8 @@ class Order extends Model
         'created_at' => 'timestamp',
         'updated_at' => 'timestamp',
         'surplus_order_ids' => 'array',
+        // 管理员给这张订单放宽的自助退款截止时间（refund:extend），为空就是没延期
+        'refund_extended_until' => 'integer',
         // 所有金钱字段都是"分"单位的整数。补全 cast 让读写两端统一：
         // ① 从 DB 取出来始终是 int（驱动有时给 string），前端 JSON 类型稳定；
         // ② 写入时把 string '30' 整数化，避免 admin 前端 form 误传字符串/小数把列写花。

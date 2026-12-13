@@ -797,6 +797,83 @@ class SelfServiceRefundTest extends TestCase
     }
 
     /**
+     * 单张订单延期（refund:extend）：在时间窗内被支付商退回、等能重新提交时已过时间窗的，管理员给这张订单延期，
+     * 用户就能照常在订单页换收款码重新提交，走正式的退款流程；订单页、「请重新上传收款码」邮件、后台卡片的截止时间都跟着变。
+     */
+    public function test_admin_can_extend_one_orders_refund_deadline_so_a_bounced_user_can_resubmit(): void
+    {
+        admin_setting(['refund_bot_token' => self::BOT_TOKEN, 'refund_operator_tg_ids' => '777001', 'refund_cancel_minutes' => 0]);
+        $service = new RefundService();
+        $user = $this->user();
+        $order = $this->paidOrder($user, ['paid_at' => time() - 40 * 3600]);
+        $refund = $service->request($user->fresh(), $order, qr: $this->qr());
+        $this->bot('POST', '/action', ['id' => $refund->id, 'action' => 'bounce', 'tg_id' => 777001, 'tg_name' => '支付商客服', 'code' => 'bounced', 'text' => '请提供支付宝收款码'])
+            ->assertStatus(200)->assertJsonPath('data.card.status', 'rejected');
+
+        // 过了付款后的时间窗：不能再申请，订单页的重新申请截止时间是原来那个
+        $paidAt = time() - 60 * 3600;
+        Order::where('id', $order->id)->update(['paid_at' => $paidAt]);
+        RefundRequest::where('id', $refund->id)->update(['paid_at' => $paidAt]);
+        $this->assertSame('window_passed', RefundEligibility::check($user->fresh(), $order->fresh())['reason']);
+        $this->assertSame($paidAt + 48 * 3600, RefundPresenter::forUser($refund->fresh())['resubmit_until']);
+
+        // 延期 24 小时并发邮件：可以申请了，截止时间到处都是延期后的
+        $mailsBefore = $this->sent()->count();
+        $this->artisan('refund:extend', ['trade_no' => $order->trade_no, '--hours' => 24, '--mail' => true])->assertExitCode(0);
+        $until = (int) $order->fresh()->refund_extended_until;
+        $this->assertEqualsWithDelta(time() + 24 * 3600, $until, 5);
+        $check = RefundEligibility::check($user->fresh(), $order->fresh());
+        $this->assertTrue($check['eligible'], (string) $check['reason']);
+        $this->assertSame($until, $check['deadline_at']);
+        $this->assertSame($until, RefundPresenter::forUser($refund->fresh())['resubmit_until']);
+        $this->assertSame($until, RefundPresenter::card($refund->fresh())['apply_deadline']);
+        $this->assertSame($mailsBefore + 1, $this->sent()->count());
+        $mail = $this->sent()->last()->getOriginalMessage();
+        $this->assertStringStartsWith('请重新上传收款码 ' . $refund->refund_no, $mail->getSubject());
+        $this->assertStringContainsString(date('Y-m-d H:i', $until) . ' 之前回到这张订单页面重新申请退款', $mail->getHtmlBody());
+
+        // 撤掉延期：回到付款时间 + 时间窗
+        $this->artisan('refund:extend', ['trade_no' => $order->trade_no, '--clear' => true])->assertExitCode(0);
+        $this->assertNull($order->fresh()->refund_extended_until);
+        $this->assertSame('window_passed', RefundEligibility::check($user->fresh(), $order->fresh())['reason']);
+        $this->assertSame($paidAt + 48 * 3600, RefundPresenter::forUser($refund->fresh())['resubmit_until']);
+
+        // 再延期一次，用户换收款码重新提交：照常走正式流程，标明是被退回后重新申请的
+        $this->artisan('refund:extend', ['trade_no' => $order->trade_no, '--hours' => 24])->assertExitCode(0);
+        $second = $service->request($user->fresh(), $order->fresh(), qr: $this->qr());
+        $this->assertSame(RefundRequest::STATUS_PENDING, $second->status);
+        $this->assertTrue(RefundPresenter::groupCard($second)['resubmitted']);
+        $this->assertNull($user->fresh()->plan_id);
+    }
+
+    /** 延期只会放宽：比时间窗还早的延期不缩短截止时间；参数不对、订单不存在的不改任何东西 */
+    public function test_refund_extension_never_shortens_the_window_and_rejects_bad_input(): void
+    {
+        $user = $this->user();
+        $order = $this->paidOrder($user, ['paid_at' => time() - 3600]);
+        $deadline = (int) $order->paid_at + 48 * 3600;
+        Order::where('id', $order->id)->update(['refund_extended_until' => time() + 3600]);
+        $check = RefundEligibility::check($user->fresh(), $order->fresh());
+        $this->assertTrue($check['eligible'], (string) $check['reason']);
+        $this->assertSame($deadline, $check['deadline_at']);
+        Order::where('id', $order->id)->update(['refund_extended_until' => null]);
+
+        $this->artisan('refund:extend', ['trade_no' => 'NOPE'])->assertExitCode(1);
+        $this->artisan('refund:extend', ['trade_no' => $order->trade_no])->assertExitCode(1);
+        $this->artisan('refund:extend', ['trade_no' => $order->trade_no, '--hours' => 24, '--clear' => true])->assertExitCode(1);
+        $this->artisan('refund:extend', ['trade_no' => $order->trade_no, '--hours' => 0])->assertExitCode(1);
+        $this->artisan('refund:extend', ['trade_no' => $order->trade_no, '--hours' => 721])->assertExitCode(1);
+        $this->artisan('refund:extend', ['trade_no' => $order->trade_no, '--hours' => '1.5'])->assertExitCode(1);
+        $this->assertNull($order->fresh()->refund_extended_until);
+
+        // 没有可重新申请的退款单时 --mail 不发信，但延期照样生效
+        $before = $this->sent()->count();
+        $this->artisan('refund:extend', ['trade_no' => $order->trade_no, '--hours' => 72, '--mail' => true])->assertExitCode(0);
+        $this->assertSame($before, $this->sent()->count());
+        $this->assertEqualsWithDelta(time() + 72 * 3600, (int) $order->fresh()->refund_extended_until, 5);
+    }
+
+    /**
      * 「用户撤销了，钱却照退」是纯损失，所以撤销和退款互斥：用户还能撤销的时候谁都不能确认已退款，
      * 撤销通道一关（冷静期过了 / 被认领了）用户就撤不了。
      */

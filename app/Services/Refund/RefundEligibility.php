@@ -25,7 +25,7 @@ use App\Services\Payg\PaygConfig;
  *   manual_order        后台人工补单 / 没有付款记录
  *   free_order          实付为 0
  *   payment_unsupported 网关那部分不是用易支付（支付宝、微信）付的，比如 USDT：退款要支付商经手，只有易支付的能退
- *   window_passed       超过了可申请的时间
+ *   window_passed       超过了可申请的时间（付款时间 + 时间窗；管理员用 refund:extend 给这张订单延期过的，按更晚的那个）
  *   account_restricted  账户被封禁
  *   other_in_progress   该用户有另一笔退款在处理
  *   quota_reached       已达到每位用户的退款次数上限
@@ -66,7 +66,7 @@ final class RefundEligibility
             'eligible' => false,
             'reason' => null,
             'window_hours' => $settings->windowHours,
-            'deadline_at' => $paidAt > 0 ? $paidAt + $settings->windowSeconds() : null,
+            'deadline_at' => self::deadlineFor($order, $settings),
             'traffic_used' => null,
             'traffic_limit' => $settings->trafficLimitFor(RefundTraffic::purchasedBytes($order)),
         ] + $amounts;
@@ -105,7 +105,7 @@ final class RefundEligibility
         if (!self::paymentSupported($order)) {
             return $deny('payment_unsupported');
         }
-        if (time() > $paidAt + $settings->windowSeconds()) {
+        if (time() > (int) self::deadlineFor($order, $settings)) {
             return $deny('window_passed');
         }
         if ($user->banned) {
@@ -154,6 +154,25 @@ final class RefundEligibility
         }
 
         return ['eligible' => true] + $result;
+    }
+
+    /**
+     * 这张订单最晚什么时候能申请退款：付款时间 + 时间窗；管理员用 refund:extend 延期过的（refund_extended_until），
+     * 取两者里更晚的那个 —— 延期只会放宽、不会把本来还在窗内的单缩短。没付款的返回 null。
+     * 「收款码无效」/ 支付商退回之后重新申请的截止时间也是它（RefundRequest::resubmitUntil）。
+     */
+    public static function deadlineFor(Order $order, ?RefundSettings $settings = null): ?int
+    {
+        return self::deadlineFrom((int) ($order->paid_at ?? 0), $order->refund_extended_until, $settings);
+    }
+
+    public static function deadlineFrom(int $paidAt, mixed $extendedUntil, ?RefundSettings $settings = null): ?int
+    {
+        if ($paidAt <= 0) {
+            return null;
+        }
+        $settings ??= RefundSettings::fromSettings();
+        return max($paidAt + $settings->windowSeconds(), (int) ($extendedUntil ?? 0));
     }
 
     /**

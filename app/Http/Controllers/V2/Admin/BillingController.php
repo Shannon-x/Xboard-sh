@@ -7,6 +7,7 @@ use App\Jobs\SendBillingMailJob;
 use App\Models\BalanceLog;
 use App\Models\BillingDocument;
 use App\Models\Order;
+use App\Models\RechargeOrder;
 use App\Models\RefundRequest;
 use App\Models\User;
 use App\Services\BalanceLedger;
@@ -52,10 +53,11 @@ class BillingController extends Controller
         $users = User::whereIn('id', $items->pluck('user_id')->unique()->all())
             ->get(['id', 'email', 'expired_at', 'mail_suppressed_at', 'telegram_id'])->keyBy('id');
         $orders = Order::whereIn('id', $items->pluck('order_id')->filter()->all())->pluck('trade_no', 'id');
+        $recharges = RechargeOrder::whereIn('id', $items->pluck('recharge_id')->filter()->all())->pluck('trade_no', 'id');
         $expires = time() + BillingDocument::ADMIN_LINK_TTL;
 
         return response([
-            'data' => $items->map(function (BillingDocument $d) use ($users, $orders, $expires) {
+            'data' => $items->map(function (BillingDocument $d) use ($users, $orders, $recharges, $expires) {
                 $user = $users[$d->user_id] ?? null;
                 return [
                     'id' => (int) $d->id,
@@ -75,7 +77,10 @@ class BillingController extends Controller
                     // 退款凭证不占 order_id（那一格是收据的），原订单号在快照里
                     'order_trade_no' => $d->order_id
                         ? ($orders[$d->order_id] ?? null)
-                        : ($d->kind === BillingDocument::KIND_REFUND ? (((array) $d->payload)['trade_no'] ?? null) : null),
+                        : ($d->recharge_id
+                            ? ($recharges[$d->recharge_id] ?? null)
+                            : ($d->kind === BillingDocument::KIND_REFUND ? (((array) $d->payload)['trade_no'] ?? null) : null)),
+                    'recharge_id' => $d->recharge_id ? (int) $d->recharge_id : null,
                     'refund_id' => $d->refund_id ? (int) $d->refund_id : null,
                     'expired_at' => $d->expired_at ? (int) $d->expired_at : null,
                     'sent_at' => $d->sent_at ? (int) $d->sent_at : null,
@@ -124,6 +129,13 @@ class BillingController extends Controller
         if ($doc->isPaygFloor()) {
             // 按量月度保底凭证：没有订单，照开具时的快照重发
             SendBillingMailJob::resendPaygFloor($doc);
+        } elseif ($doc->isRecharge()) {
+            // 余额充值收据：照开具时的快照重发
+            $recharge = RechargeOrder::find($doc->recharge_id);
+            if (!$recharge) {
+                return $this->fail([400, '收据对应的充值单不存在']);
+            }
+            SendBillingMailJob::resendRecharge($recharge);
         } elseif ($doc->kind === BillingDocument::KIND_REFUND) {
             // 退款凭证：按退款单现在的状态重发对应的那一封（已收到申请 / 退款已完成 / 未通过）
             $refund = $doc->refund_id ? RefundRequest::find($doc->refund_id) : null;

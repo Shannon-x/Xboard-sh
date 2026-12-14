@@ -5,6 +5,7 @@ namespace App\Services\Billing;
 use App\Models\BillingDocument;
 use App\Models\Order;
 use App\Models\PaygLog;
+use App\Models\RechargeOrder;
 use App\Models\RefundRequest;
 use App\Models\User;
 use Illuminate\Database\QueryException;
@@ -55,6 +56,34 @@ final class BillingArchive
             ], $data);
         } catch (QueryException $e) {
             $existing = BillingDocument::where('payg_log_id', $log->id)->first();
+            if ($existing) {
+                return $existing;
+            }
+            throw $e;
+        }
+    }
+
+    /**
+     * 余额充值收据：按收据存，order_id 为空，挂在那一张充值单上（recharge_id 唯一，同一张单只存一份）。
+     */
+    public function storeRecharge(RechargeOrder $recharge, array $data): BillingDocument
+    {
+        $existing = BillingDocument::where('recharge_id', $recharge->id)->first();
+        if ($existing) {
+            return $existing;
+        }
+        try {
+            return $this->fill(new BillingDocument(), [
+                'user_id' => (int) $recharge->user_id,
+                'order_id' => null,
+                'recharge_id' => (int) $recharge->id,
+                'kind' => BillingDocument::KIND_RECEIPT,
+                'stage' => null,
+                'expired_at' => null,
+                'amount' => (int) $data['total'],
+            ], $data);
+        } catch (QueryException $e) {
+            $existing = BillingDocument::where('recharge_id', $recharge->id)->first();
             if ($existing) {
                 return $existing;
             }
@@ -184,6 +213,10 @@ final class BillingArchive
         if ($doc->isPaygFloor()) {
             $log = PaygLog::find($doc->payg_log_id);
             return $log ? $docs->paygFloor($log) : null;
+        }
+        if ($doc->isRecharge()) {
+            $recharge = RechargeOrder::find($doc->recharge_id);
+            return $recharge ? $docs->rechargeReceipt($recharge) : null;
         }
         if ($doc->kind === BillingDocument::KIND_REFUND) {
             $refund = $doc->refund_id ? RefundRequest::find($doc->refund_id) : null;

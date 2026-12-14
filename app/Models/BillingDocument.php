@@ -15,6 +15,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property int|null $pay_order_id  账单通过免登录付款链接下的订单（BillingPayService）；取消了会被下一单覆盖
  * @property int|null $payg_log_id   上网按量月度保底凭证对应的那一笔 v2_payg_log（kind 仍是 receipt，order_id 为空）
  * @property int|null $refund_id     退款凭证对应的退款单（kind = refund，order_id 为空）
+ * @property int|null $recharge_id   余额充值收据对应的充值单 v2_recharge_order（kind 仍是 receipt，order_id 为空）
  * @property string $kind            receipt | invoice
  * @property string $doc_no          RC-20261007-7KQ2M9XA / INV-20261105-K3D8W1QZ / FL-20261101-…（见 BillingDocumentService::documentNumber）
  * @property string|null $stage      账单：first（到期前 N 天）| final（到期前 24 小时）
@@ -41,6 +42,7 @@ class BillingDocument extends Model
     public const TYPE_ORDER = 'order';
     public const TYPE_PAYG_FLOOR = 'payg_floor';
     public const TYPE_REFUND = 'refund';
+    public const TYPE_RECHARGE = 'recharge';
 
     public const CHANNEL_EMAIL = 'email';
     public const CHANNEL_TELEGRAM = 'telegram';
@@ -60,6 +62,7 @@ class BillingDocument extends Model
         'payload' => 'json:unicode',
         'payg_log_id' => 'integer',
         'refund_id' => 'integer',
+        'recharge_id' => 'integer',
         'created_at' => 'timestamp',
         'updated_at' => 'timestamp',
     ];
@@ -121,11 +124,20 @@ class BillingDocument extends Model
         return $this->payg_log_id !== null;
     }
 
-    /** 列表里的细分类型：receipt 再分订单收据 / 保底凭证，账单就是 invoice */
+    /** 余额充值的收据：按收据存、展示（已付款），挂在充值单上，没有套餐订单 */
+    public function isRecharge(): bool
+    {
+        return $this->recharge_id !== null;
+    }
+
+    /** 列表里的细分类型：receipt 再分订单收据 / 充值收据 / 保底凭证，账单就是 invoice */
     public function listType(): string
     {
         if ($this->isPaygFloor()) {
             return self::TYPE_PAYG_FLOOR;
+        }
+        if ($this->isRecharge()) {
+            return self::TYPE_RECHARGE;
         }
         if ($this->kind === self::KIND_REFUND) {
             return self::TYPE_REFUND;

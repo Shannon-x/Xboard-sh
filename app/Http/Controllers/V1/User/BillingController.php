@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\BalanceLog;
 use App\Models\BillingDocument;
 use App\Models\Order;
+use App\Models\RechargeOrder;
 use App\Models\RefundRequest;
 use App\Models\User;
 use App\Services\Billing\BillingDocumentService;
@@ -29,6 +30,8 @@ class BillingController extends Controller
         $tradeNos = Order::whereIn('id', $docs->map(fn (BillingDocument $d) => $d->order_id ?: $d->pay_order_id)->filter()->all())->pluck('trade_no', 'id');
         // 退款凭证挂在退款单上（order_id 为空），订单号从退款单取，面板才能从凭证跳回那张订单
         $refundTradeNos = RefundRequest::whereIn('id', $docs->pluck('refund_id')->filter()->all())->pluck('trade_no', 'id');
+        // 余额充值收据挂在充值单上：订单号取充值单号，订单页按单号找到这张收据显示「下载收据」
+        $rechargeTradeNos = RechargeOrder::whereIn('id', $docs->pluck('recharge_id')->filter()->all())->pluck('trade_no', 'id');
         // 下载链接一小时后失效；面板据 download_expires_at 在过期前重新拉一次列表
         $expires = time() + BillingDocument::LINK_TTL;
         return $this->success($docs->map(fn (BillingDocument $d) => [
@@ -46,7 +49,9 @@ class BillingController extends Controller
             'channel' => $d->channel,
             'order_trade_no' => ($d->order_id ?: $d->pay_order_id)
                 ? ($tradeNos[$d->order_id ?: $d->pay_order_id] ?? null)
-                : ($d->refund_id ? ($refundTradeNos[$d->refund_id] ?? null) : null),
+                : ($d->refund_id
+                    ? ($refundTradeNos[$d->refund_id] ?? null)
+                    : ($d->recharge_id ? ($rechargeTradeNos[$d->recharge_id] ?? null) : null)),
             'expired_at' => $d->expired_at ? (int) $d->expired_at : null,
             'download_path' => $d->downloadPath($expires),
             'download_expires_at' => $expires,

@@ -14,6 +14,16 @@ return [
         'auto_renew_note' => 'This order was created by auto-renewal and paid from your account balance.',
         'thanks' => 'Thank you for choosing :app.',
     ],
+    // Receipt for a paid balance top-up: same layout as an order receipt
+    'recharge' => [
+        'order_type' => 'Balance top-up',
+        'item' => 'Account balance top-up',
+        'headline' => 'Top-up successful, balance credited',
+        'intro' => 'Thank you for your support. Your balance top-up has been paid and added to your account balance. The receipt PDF is attached to this email for your records or expense claims.',
+        'cta' => 'View account balance',
+        'bonus_detail' => 'Top-up bonus :bonus, :credit credited in total',
+        'credit_note' => ':amount has been credited to your account balance.',
+    ],
     // Pay-as-you-go monthly minimum: deducted from prepaid pay-as-you-go traffic, not a new payment. Listed and delivered like receipts
     'payg_floor' => [
         'subject' => 'Monthly minimum deduction :no (:month) - :app',

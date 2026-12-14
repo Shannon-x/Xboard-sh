@@ -235,6 +235,10 @@ class BillingDocumentService
             ? max(0, (int) $recharge->handling_amount)
             : max(0, (int) $recharge->pay_amount - $deposit);
         $paid = $deposit + $handling;
+        $totals = [['label' => __('billing.field.subtotal'), 'amount' => $deposit]];
+        if ($handling > 0) {
+            $totals[] = ['label' => self::handlingLabel($recharge->payment), 'amount' => $handling];
+        }
         if ($paid <= 0) return null;
 
         $paidAt = (int) ($recharge->paid_at ?: $recharge->updated_at ?: time());
@@ -265,10 +269,7 @@ class BillingDocumentService
                 'until' => null,
                 'amount' => $deposit,
             ]],
-            'totals' => array_values(array_filter([
-                ['label' => __('billing.field.subtotal'), 'amount' => $deposit],
-                $handling > 0 ? ['label' => self::handlingLabel($recharge->payment), 'amount' => $handling] : null,
-            ])),
+            'totals' => $totals,
             'total' => $paid,
             'payments' => $payments,
             'balance_due' => 0,

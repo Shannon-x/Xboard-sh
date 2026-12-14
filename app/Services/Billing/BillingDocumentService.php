@@ -6,8 +6,10 @@ use App\Models\BillingDocument;
 use App\Models\CommissionWithdrawal;
 use App\Models\Coupon;
 use App\Models\Order;
+use App\Models\Payment;
 use App\Models\PaygLog;
 use App\Models\Plan;
+use App\Models\RechargeOrder;
 use App\Models\RefundRequest;
 use App\Models\User;
 use App\Services\Commission\WithdrawalConfig;
@@ -186,7 +188,7 @@ class BillingDocumentService
                 ['label' => __('billing.field.subtotal'), 'amount' => $subtotal],
                 $discount > 0 ? ['label' => __('billing.field.discount'), 'amount' => -$discount] : null,
                 $surplus > 0 ? ['label' => __('billing.field.surplus'), 'amount' => -$surplus] : null,
-                $handling > 0 ? ['label' => self::handlingLabel($order), 'amount' => $handling] : null,
+                $handling > 0 ? ['label' => self::handlingLabel($order->payment), 'amount' => $handling] : null,
             ])),
             'total' => $total,
             'payments' => $payments,
@@ -199,6 +201,82 @@ class BillingDocumentService
             'intro' => __('billing.receipt.intro'),
             'cta_label' => __('billing.receipt.cta'),
             'cta_url' => $this->url('/dashboard'),
+            'has_pdf' => true,
+            'archive_note' => true,
+            'alternatives' => [],
+        ];
+        $data['subject'] = __('billing.receipt.subject', ['no' => $data['doc_no'], 'app' => $data['app_name']]);
+        $data['meta'] = [
+            [__('billing.field.receipt_no'), $data['doc_no']],
+            [__('billing.field.trade_no'), $data['trade_no']],
+            [__('billing.field.paid_at'), $data['paid_at']],
+            [__('billing.field.payment_method'), $data['payment_method']],
+            [__('billing.field.order_type'), $data['order_type']],
+        ];
+        return $this->decorate($data);
+    }
+
+    /**
+     * 已到账的余额充值单的收据：与套餐订单的收据同一个版式（kind = receipt、编号 RC-…），
+     * 项目是「账户余额充值」，合计 = 充值金额 + 支付手续费（客户实际付的钱）；有赠送的在明细里写明入账总额。
+     * 没到账、用户没邮箱、实付 0 时返回 null，不开收据（同订单收据）。
+     */
+    public function rechargeReceipt(RechargeOrder $recharge): ?array
+    {
+        if ((int) $recharge->status !== RechargeOrder::STATUS_COMPLETED) return null;
+        $recharge->loadMissing(['user', 'payment']);
+        $user = $recharge->user;
+        if (!$user || !$user->email) return null;
+
+        $deposit = max(0, (int) $recharge->deposit_amount);
+        $bonus = max(0, (int) $recharge->bonus_amount);
+        // 手续费单独记在 handling_amount；老单没记的按 应付 - 充值 推
+        $handling = $recharge->handling_amount !== null
+            ? max(0, (int) $recharge->handling_amount)
+            : max(0, (int) $recharge->pay_amount - $deposit);
+        $paid = $deposit + $handling;
+        if ($paid <= 0) return null;
+
+        $paidAt = (int) ($recharge->paid_at ?: $recharge->updated_at ?: time());
+        $credit = max(0, (int) ($recharge->total_credit ?: $deposit + $bonus));
+        $method = $recharge->payment?->name ?: ((string) ($recharge->payment_method ?? '') ?: '—');
+        $payments = [['label' => __('billing.field.paid_online'), 'method' => $method, 'amount' => $paid]];
+
+        $data = $this->base() + [
+            'kind' => 'receipt',
+            'recharge_id' => (int) $recharge->id,
+            'doc_title' => __('billing.receipt.doc_title'),
+            'doc_title_en' => __('billing.receipt.doc_title_en'),
+            'stamp' => __('billing.receipt.stamp'),
+            'stamp_soft' => false,
+            'doc_no' => self::documentNumber('RC', $paidAt, 'recharge:' . $recharge->id),
+            'trade_no' => (string) $recharge->trade_no,
+            'issued_at' => $this->date(time()),
+            'paid_at' => $this->dateTime($paidAt),
+            'order_type' => __('billing.recharge.order_type'),
+            'payment_method' => $method,
+            'bill_to' => ['email' => $user->email, 'id' => (int) $user->id],
+            'items' => [[
+                'name' => __('billing.recharge.item'),
+                'period' => $this->periodName(Plan::PERIOD_ONETIME),
+                'details' => $bonus > 0
+                    ? [__('billing.recharge.bonus_detail', ['bonus' => $this->money($bonus), 'credit' => $this->money($credit)])]
+                    : [],
+                'until' => null,
+                'amount' => $deposit,
+            ]],
+            'totals' => array_values(array_filter([
+                ['label' => __('billing.field.subtotal'), 'amount' => $deposit],
+                $handling > 0 ? ['label' => self::handlingLabel($recharge->payment), 'amount' => $handling] : null,
+            ])),
+            'total' => $paid,
+            'payments' => $payments,
+            'balance_due' => 0,
+            'notes' => [__('billing.recharge.credit_note', ['amount' => $this->money($credit)])],
+            'headline' => __('billing.recharge.headline'),
+            'intro' => __('billing.recharge.intro'),
+            'cta_label' => __('billing.recharge.cta'),
+            'cta_url' => $this->url('/billing'),
             'has_pdf' => true,
             'archive_note' => true,
             'alternatives' => [],
@@ -1116,9 +1194,8 @@ class BillingDocumentService
      * 有固定费或支付方式已删时只写「支付手续费」。手续费单独记在 handling_amount，
      * 不进订单金额 total_amount，所以收入统计和佣金都不含它。
      */
-    private static function handlingLabel(Order $order): string
+    private static function handlingLabel(?Payment $payment): string
     {
-        $payment = $order->payment;
         $pct = $payment ? (float) ($payment->handling_fee_percent ?? 0) : 0.0;
         $fixed = $payment ? (int) ($payment->handling_fee_fixed ?? 0) : 0;
         if ($pct <= 0 || $pct > 100 || $fixed > 0) return __('billing.field.handling');

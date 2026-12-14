@@ -4,10 +4,12 @@ namespace App\Services\Recharge;
 
 use App\Exceptions\ApiException;
 use App\Jobs\OrderHandleJob;
+use App\Jobs\SendBillingMailJob;
 use App\Models\BalanceLog;
 use App\Models\Payment;
 use App\Models\RechargeOrder;
 use App\Models\User;
+use App\Services\Billing\BillingDocumentService;
 use App\Services\CheckoutService;
 use App\Services\Plugin\HookManager;
 use App\Services\UserService;
@@ -487,9 +489,17 @@ class RechargeService
         $this->fireHooks($recharge, $payment);
     }
 
-    /** 收款通知等钩子。钩子异常绝不能影响已提交的入账，吞掉记日志。 */
+    /** 收款通知等钩子、收据。钩子异常绝不能影响已提交的入账，吞掉记日志。 */
     private function fireHooks(RechargeOrder $recharge, ?Payment $payment): void
     {
+        try {
+            // 与套餐订单一样开收据：面板「账单与收据」里能下载，邮件附 PDF
+            if (BillingDocumentService::receiptEnabled()) {
+                SendBillingMailJob::dispatchRecharge($recharge);
+            }
+        } catch (\Throwable $e) {
+            Log::error('[recharge] 派发充值收据失败', ['trade_no' => (string) $recharge->trade_no, 'error' => $e->getMessage()]);
+        }
         try {
             HookManager::call('recharge.credited', $recharge);
             // 与订单共用收款通知钩子；载荷不是 Order，监听方按对象字段取值（Telegram 插件已兼容）

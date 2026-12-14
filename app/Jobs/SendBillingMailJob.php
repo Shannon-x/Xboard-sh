@@ -6,6 +6,7 @@ use App\Jobs\Middleware\MailLaneThrottle;
 use App\Models\BillingDocument;
 use App\Models\CommissionWithdrawal;
 use App\Models\Order;
+use App\Models\RechargeOrder;
 use App\Models\RefundRequest;
 use App\Models\User;
 use App\Services\Billing\BillingArchive;
@@ -37,6 +38,7 @@ class SendBillingMailJob implements ShouldQueue
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
     public const KIND_RECEIPT = 'receipt';
+    public const KIND_RECHARGE = 'recharge';   // 余额充值收据：id 是 v2_recharge_order 的 id
     public const KIND_PAYG_FLOOR = 'payg_floor';   // 上网按量月度保底凭证：id 是 v2_billing_document 的 id（开具在 PaygService 里已做完）
     public const KIND_INVOICE = 'invoice';
     public const KIND_WITHDRAWAL = 'withdrawal';
@@ -54,6 +56,7 @@ class SendBillingMailJob implements ShouldQueue
     /** 各类邮件对应的通知类别：收据 / 提现结果是交易类（null，永远发），账单与到期当天归「账单」，挽回归「营销」 */
     public const CATEGORY = [
         self::KIND_RECEIPT => null,
+        self::KIND_RECHARGE => null,     // 与订单收据同为交易类
         self::KIND_PAYG_FLOOR => null,   // 与收据同为交易类：钱包里的钱被扣了，用户关不掉这封
         self::KIND_WITHDRAWAL => null,
         self::KIND_REFUND => null,       // 交易类：退款进度用户关不掉
@@ -98,7 +101,7 @@ class SendBillingMailJob implements ShouldQueue
             return MailLane::TRANSACTIONAL;
         }
         return match ($kind) {
-            self::KIND_RECEIPT, self::KIND_PAYG_FLOOR, self::KIND_WITHDRAWAL, self::KIND_REFUND => MailLane::TRANSACTIONAL,
+            self::KIND_RECEIPT, self::KIND_RECHARGE, self::KIND_PAYG_FLOOR, self::KIND_WITHDRAWAL, self::KIND_REFUND => MailLane::TRANSACTIONAL,
             default => MailLane::BULK,
         };
     }
@@ -115,6 +118,17 @@ class SendBillingMailJob implements ShouldQueue
     }
 
     /** 保底凭证已记入 v2_billing_document 之后派发；同收据，事务提交后再派发。 */
+    /** 余额充值到账：开收据并发邮件（提交后再派发，入账回滚就不开）。 */
+    public static function dispatchRecharge(RechargeOrder $recharge): void
+    {
+        self::dispatch(self::KIND_RECHARGE, (int) $recharge->id)->afterCommit();
+    }
+
+    public static function resendRecharge(RechargeOrder $recharge): void
+    {
+        self::dispatch(self::KIND_RECHARGE, (int) $recharge->id, null, null, true);
+    }
+
     public static function dispatchPaygFloor(BillingDocument $doc): void
     {
         self::dispatch(self::KIND_PAYG_FLOOR, (int) $doc->id)->afterCommit();
@@ -187,6 +201,7 @@ class SendBillingMailJob implements ShouldQueue
         }
         $this->result = BillingDocumentService::withLocale(fn () => match ($this->kind) {
             self::KIND_RECEIPT => $this->sendReceipt($docs, $archive),
+            self::KIND_RECHARGE => $this->sendRecharge($docs, $archive),
             self::KIND_PAYG_FLOOR => $this->sendPaygFloor($docs, $archive),
             self::KIND_WITHDRAWAL => $this->sendWithdrawal($docs),
             self::KIND_REFUND => $this->sendRefund($docs, $archive),
@@ -230,6 +245,38 @@ class SendBillingMailJob implements ShouldQueue
             DB::table('v2_order')->where('id', $order->id)->update(['receipt_sent_at' => time()]);
         }
         return $result;
+    }
+
+    /**
+     * 余额充值收据：与订单收据同一套（先存档案再发），已投递过的不再发，后台重发 force 除外。
+     */
+    private function sendRecharge(BillingDocumentService $docs, BillingArchive $archive): ?string
+    {
+        $recharge = RechargeOrder::find($this->id);
+        if (!$recharge || (int) $recharge->status !== RechargeOrder::STATUS_COMPLETED) {
+            return null;
+        }
+        $doc = BillingDocument::where('recharge_id', $recharge->id)->first();
+        if ($doc && $doc->sent_at && !$this->force) {
+            return null;
+        }
+        if ($doc) {
+            $data = $archive->data($doc, $docs);
+        } else {
+            $data = $docs->rechargeReceipt($recharge);
+            if ($data !== null) {
+                $doc = $archive->storeRecharge($recharge, $data);
+            }
+        }
+        if ($data === null || !$doc) {
+            return null;
+        }
+        $user = User::find($recharge->user_id);
+        if (!$user) {
+            return null;
+        }
+        $pdf = BillingDocumentService::withLocale(fn () => $docs->pdf($data), $doc->locale ?: null);
+        return $this->notify($user, $data, 'billing.mail.receipt', $pdf, $doc, $docs, $archive);
     }
 
     /**

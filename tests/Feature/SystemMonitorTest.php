@@ -469,6 +469,31 @@ class SystemMonitorTest extends TestCase
         $this->assertSame('overdue', $late['status']);
     }
 
+    public function test_a_long_rollup_that_just_finished_waits_for_the_next_slot_instead_of_being_overdue(): void
+    {
+        // 2026-12-16 线上：13:45 开始、14:17:55 结束（33 分钟），14:00、14:15 两个点被锁挡住。
+        // 14:18 起被判成没按时跑（critical、外部心跳变红），直到 14:30 下一轮启动
+        $event = $this->event('access-log:rollup');
+        $at = fn (int $h, int $m, int $s = 0) => mktime($h, $m, $s, 12, 16, 2026);
+        $since = $at(0, 0) - 86400;
+        $record = ['started_at' => $at(13, 45), 'finished_at' => $at(14, 17, 55), 'exit_code' => 0, 'duration' => 1975];
+        $status = fn (int $now, ?array $r = null) => ScheduleTracker::status($event, 'access-log:rollup', '', $r ?? $record, $since, $now, 150);
+
+        $this->assertSame('ok', $status($at(14, 18, 38))['status'], '刚跑完，14:15 那个点是被它挡住的');
+        $this->assertSame('ok', $status($at(14, 32, 29))['status'], '14:30 还在宽限内');
+        $this->assertSame('overdue', $status($at(14, 32, 31))['status'], '14:30 过了宽限还没启动：照常报');
+        $next = ['started_at' => $at(14, 30, 1), 'finished_at' => $at(14, 30, 2), 'exit_code' => 0, 'duration' => 1];
+        $this->assertSame('ok', $status($at(14, 40), $next)['status'], '14:30 按时启动（还没到下次重算，一秒就退出）');
+
+        // 在下一个点之前就跑完了：那个点没被挡住，本该启动，照常报
+        $early = ['started_at' => $at(13, 45), 'finished_at' => $at(14, 14, 50), 'exit_code' => 0];
+        $this->assertSame('overdue', $status($at(14, 18, 38), $early)['status']);
+
+        // 不在长跑表里的命令不受影响：同样的时间线照常报
+        $order = $this->event('check:order');
+        $this->assertSame('overdue', ScheduleTracker::status($order, 'check:order', '', ['started_at' => $at(14, 15), 'finished_at' => $at(14, 17, 30), 'exit_code' => 0], $since, $at(14, 18, 38), 150)['status']);
+    }
+
     public function test_commands_not_allowed_to_run_long_are_judged_as_before(): void
     {
         $event = $this->event('check:order');

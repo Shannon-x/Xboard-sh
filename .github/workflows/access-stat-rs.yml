@@ -1,0 +1,73 @@
+name: access-stat-rs
+
+# tools/access-stat-rs（访问分析汇总的 Rust 试验版）：检查、测试（含和面板汇总器的逐行对比），
+# 并打一个能直接放到服务器上的包。只在这个目录有改动时才跑，不影响面板自己的流程。
+# 面板那边的 tests/Feature/AccessStatRustParityTest.php 核对面板的汇总器还能算出同一份期望结果。
+
+on:
+  pull_request:
+    paths:
+      - 'tools/access-stat-rs/**'
+      - 'tools/access-lake/services.csv'
+      - '.github/workflows/access-stat-rs.yml'
+  push:
+    branches: [master, dev]
+    paths:
+      - 'tools/access-stat-rs/**'
+      - 'tools/access-lake/services.csv'
+      - '.github/workflows/access-stat-rs.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: access-stat-rs-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    # 在旧一点的系统上编，出来的程序在 Ubuntu 22.04 / Debian 12 及更新的系统上都能跑。
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: tools/access-stat-rs
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            tools/access-stat-rs/target
+          key: access-stat-rs-${{ runner.os }}-${{ hashFiles('tools/access-stat-rs/Cargo.lock') }}
+          restore-keys: access-stat-rs-${{ runner.os }}-
+
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+      - name: Package
+        run: |
+          cargo build --locked --release
+          dist="$RUNNER_TEMP/access-stat-rs"
+          mkdir -p "$dist"
+          cp target/release/access-stat-rs config.example.toml "$dist/"
+          "$dist/access-stat-rs" --version
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/access-stat-rs-linux-amd64.tar.gz" access-stat-rs
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: access-stat-rs-linux-amd64
+          path: ${{ runner.temp }}/access-stat-rs-linux-amd64.tar.gz
+          if-no-files-found: error
+          retention-days: 30

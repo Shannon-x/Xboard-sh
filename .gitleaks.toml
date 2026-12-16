@@ -37,6 +37,12 @@ paths = [
 ]
 
 [[allowlists]]
+description = "Made-up batch list in the access-stat-rs parity fixture (object_key is a file name, not a credential)"
+paths = [
+  '''^tools/access-stat-rs/tests/fixtures/parity/batches\.jsonl$''',
+]
+
+[[allowlists]]
 description = "Obviously fake or publicly documented values"
 regexTarget = "secret"
 regexes = [

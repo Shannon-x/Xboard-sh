@@ -66,7 +66,9 @@ php artisan access-log:rollup --date=2026-12-07
 php artisan access-log:rollup --date=2026-12-15 --rebuild
 # 生产表和影子结果逐表对比：day / hour / user 要完全一致，rank / site_user 每个排行的前 20 名、每个站点的前 5 名用户要是同一批
 php artisan access-log:compare --date=2026-12-15
-php artisan access-log:compare --date=2026-12-15 --file=/path/to/other.json.gz   # 以后 Rust 版的输出也这样比
+php artisan access-log:compare --date=2026-12-15 --file=/path/to/other.json.gz
+# 两份结果文件互相比（不读生产表）：Rust 试验版 vs 增量汇总的影子结果，见 docs/access-stat-rs.md
+php artisan access-log:compare --date=2026-12-15 --base=/storage/access-stat/shadow/2026-12-15.json.gz --file=/tmp/rs-2026-12-15.json.gz
 ```
 
 `--date` / `--from` 不带 `--rebuild` 时仍是整天重算写生产表，哪种模式都一样。

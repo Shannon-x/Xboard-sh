@@ -1,0 +1,33 @@
+# access-stat-rs 的配置。放到 /etc/access-stat-rs/config.toml，chmod 600。
+# 说明见仓库的 docs/access-stat-rs.md。
+
+# 必须和面板的时区（.env 里的 APP_TIMEZONE）一致：面板按这个时区给批次分日。
+timezone = "Asia/Shanghai"
+
+# 状态和影子结果放这里。dn437 上放 /storage（SATA 盘），不放 /data 的 NVMe；
+# 也不要和面板增量汇总的 ACCESS_STAT_STATE_DIR 是同一个目录。
+state_dir = "/storage/access-stat-rs"
+
+# 回看几天（和面板一样是 9）：早于这个窗口的状态和影子结果会删掉。
+lookback_days = 9
+
+# 同时下载多少个批次。
+concurrency = 64
+
+# 站点到服务的对照表。不写就用编译时带进来的那份（tools/access-lake/services.csv）。
+# services_file = "/etc/access-stat-rs/services.csv"
+
+[catalog]
+# 面板库的只读账号，只要 v2_access_log_file 的 SELECT 权限。
+# 也可以用环境变量 ACCESS_STAT_RS_MYSQL_URL 给。
+mysql_url = "mysql://access_stat_ro:密码@1Panel-mysql-za8n:3306/xboard"
+
+[objects]
+# 面板存访问记录的那个桶（后台「用户访问记录」里填的同一个），用一把只读的密钥。
+# 密钥也可以用环境变量 ACCESS_STAT_RS_S3_ACCESS_KEY / ACCESS_STAT_RS_S3_SECRET_KEY 给。
+endpoint = "https://s3.ap-northeast-1.wasabisys.com"
+region = "ap-northeast-1"
+bucket = "桶名"
+access_key = "只读的 access key"
+secret_key = "只读的 secret key"
+path_style = false

@@ -1,0 +1,42 @@
+[package]
+name = "access-stat-rs"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+description = "访问分析汇总的 Rust 试验版：增量读批次、算出和面板一样的 5 张表，只写影子结果"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "access-stat-rs"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+bytes = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+chrono-tz = "0.10"
+clap = { version = "4", features = ["derive"] }
+flate2 = { version = "1", features = ["zlib-rs"] }
+futures = "0.3"
+indexmap = { version = "2", features = ["serde"] }
+mysql_async = { version = "0.37", default-features = false, features = ["minimal-rust"] }
+object_store = { version = "0.14", features = ["aws"] }
+postcard = { version = "1", default-features = false, features = ["use-std"] }
+roaring = { version = "0.12", features = ["serde"] }
+rustc-hash = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+toml = "1"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+zstd = "0.13"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true

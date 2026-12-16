@@ -12,6 +12,7 @@
 !.env.example
 /bootstrap/cache/*.php
 /storage/logs/*
+/storage/access-stat
 /storage/framework/cache/*
 /storage/framework/sessions/*
 /storage/framework/views/*

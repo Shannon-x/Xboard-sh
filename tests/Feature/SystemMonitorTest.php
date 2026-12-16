@@ -439,6 +439,88 @@ class SystemMonitorTest extends TestCase
         $this->assertSame(86400, ScheduleTracker::status($event, 'payment:purge-banned', '', null, $since, $at('05:00:00'), 150)['interval']);
     }
 
+    public function test_a_long_running_rollup_is_running_not_overdue_until_its_lock_would_expire(): void
+    {
+        // 访问分析汇总每 15 分钟一次，晚上一轮要一个多小时：上一轮还在跑，后面到点的几轮被锁挡住、不会触发「开始」
+        $event = $this->event('access-log:rollup');
+        $this->assertSame(['access-log:rollup' => 10800, 'access-log:rollup-shadow' => 3600], ScheduleTracker::longRunLimits(), '上限等于各自 withoutOverlapping 的锁时长');
+        $now = mktime(23, 10, 30, 6, 1, 2026);
+        $since = $now - 86400;
+        $running = fn (int $for) => ['started_at' => $now - $for, 'finished_at' => $now - $for - 60, 'exit_code' => 0];
+
+        $row = ScheduleTracker::status($event, 'access-log:rollup', '', $running(50 * 60), $since, $now, 150);
+        $this->assertSame('running', $row['status'], '已跑 50 分钟，没超过 180 分钟：不算没按时跑');
+        $this->assertTrue($row['long_run']);
+        $this->assertSame(3000, $row['duration']);
+        $this->assertSame(10800, $row['max_seconds']);
+
+        $short = ScheduleTracker::status($event, 'access-log:rollup', '', $running(5 * 60), $since, $now, 150);
+        $this->assertSame(['running', false], [$short['status'], $short['long_run']], '没超过调度间隔的不提示');
+
+        $stuck = ScheduleTracker::status($event, 'access-log:rollup', '', $running(3 * 3600 + 60), $since, $now, 150);
+        $this->assertSame('overdue', $stuck['status'], '超过上限仍按卡死报');
+        $this->assertFalse($stuck['long_run']);
+
+        // 跑完了，下一轮按时开始：正常
+        $done = ScheduleTracker::status($event, 'access-log:rollup', '', ['started_at' => $now - 600, 'finished_at' => $now - 30, 'exit_code' => 0], $since, $now, 150);
+        $this->assertSame('ok', $done['status']);
+        // 跑完了，后面到点却没再启动（调度没派它）：照常报
+        $late = ScheduleTracker::status($event, 'access-log:rollup', '', ['started_at' => $now - 3600, 'finished_at' => $now - 1800, 'exit_code' => 0], $since, $now, 150);
+        $this->assertSame('overdue', $late['status']);
+    }
+
+    public function test_commands_not_allowed_to_run_long_are_judged_as_before(): void
+    {
+        $event = $this->event('check:order');
+        $now = mktime(12, 10, 30, 6, 1, 2026);
+        $stuck = ScheduleTracker::status($event, 'check:order', '', ['started_at' => $now - 600, 'finished_at' => $now - 660], $now - 3600, $now, 150);
+        $this->assertSame(['overdue', false, null], [$stuck['status'], $stuck['long_run'], $stuck['max_seconds']]);
+
+        // 配置置空 = 回到原来的判断（回滚用）；环境变量的写法也认
+        $rollup = $this->event('access-log:rollup');
+        $at = mktime(23, 10, 30, 6, 1, 2026);
+        $record = ['started_at' => $at - 3000, 'finished_at' => $at - 3060, 'exit_code' => 0];
+        config(['monitor.schedule_long_running' => '']);
+        $this->assertSame([], ScheduleTracker::longRunLimits());
+        $this->assertSame('overdue', ScheduleTracker::status($rollup, 'access-log:rollup', '', $record, $at - 86400, $at, 150)['status']);
+        config(['monitor.schedule_long_running' => 'access-log:rollup=7200, foo:bar=600 broken=x']);
+        $this->assertSame(['access-log:rollup' => 7200, 'foo:bar' => 600], ScheduleTracker::longRunLimits());
+        $this->assertSame('running', ScheduleTracker::status($rollup, 'access-log:rollup', '', $record, $at - 86400, $at, 150)['status']);
+        config(['monitor.schedule_long_running' => ['access-log:rollup' => 1800]]);
+        $this->assertSame('overdue', ScheduleTracker::status($rollup, 'access-log:rollup', '', $record, $at - 86400, $at, 150)['status'], '数组写法；已跑 50 分钟超过 30 分钟上限');
+    }
+
+    public function test_a_long_run_is_a_dashboard_note_that_neither_alerts_nor_turns_the_heartbeat_red(): void
+    {
+        config(['monitor.heartbeat_url' => 'https://kuma.example.test/api/push/AbC123']);
+        $task = [
+            'command' => 'access-log:rollup', 'label' => '访问分析汇总', 'interval' => 900, 'running' => true,
+            'started_at' => self::NOW - 2520, 'duration' => 2520, 'failures' => 0, 'exit_code' => 0,
+            'status' => 'running', 'long_run' => true, 'max_seconds' => 10800,
+        ];
+        $report = $this->report();
+        $report['schedule'] = [$task];
+        $issues = SystemMonitor::issues($report, self::NOW);
+        $this->assertSame(['schedule:long_run:access-log:rollup'], $this->keys($issues));
+        $this->assertSame(['info', false], [$issues[0]['level'], $issues[0]['notify']]);
+        $this->assertSame('访问分析汇总这一轮已跑 42 分钟，期间到点的几轮顺延', $issues[0]['title']);
+        $this->assertStringContainsString('超过 3 小时还没结束才按卡住告警', $issues[0]['detail']);
+        $this->assertSame('ok', SystemMonitor::overall($issues));
+
+        SystemMonitor::notify($issues, self::NOW);
+        SystemMonitor::pushHeartbeat($issues, self::NOW);
+        $this->assertSame([], $this->telegramTexts());
+        Http::assertSent(fn ($request) => str_contains($request->url(), 'status=up'));
+
+        // 超过上限就是 overdue：严重问题，心跳变红
+        $report['schedule'] = [['status' => 'overdue', 'long_run' => false, 'duration' => 10900] + $task];
+        $issues = SystemMonitor::issues($report, self::NOW);
+        $this->assertSame(['schedule:overdue:access-log:rollup'], $this->keys($issues));
+        $this->assertSame('critical', $issues[0]['level']);
+        SystemMonitor::pushHeartbeat($issues, self::NOW);
+        Http::assertSent(fn ($request) => str_contains($request->url(), 'status=down'));
+    }
+
     public function test_time_window_commands_are_not_judged_for_overdue(): void
     {
         // between() 在定义调度时冻结了「现在」，常驻进程里判断不准：带时间窗的只看成功 / 失败

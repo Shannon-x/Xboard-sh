@@ -5,7 +5,13 @@ namespace App\Services\AccessStat;
 use App\Services\Abuse\AbuseBatchScan;
 
 /**
- * 把一天的访问记录明细在内存里汇总成访问分析的几张表。一次只管一天：喂完当天所有批次再 rows()。
+ * 把一天的访问记录明细在内存里汇总成访问分析的几张表。一次只管一天：喂完当天到目前为止的批次再 rows()。
+ *
+ * 两种用法：
+ * - 整天重算（AccessStatRollup）：一个节点一个节点地喂，喂完一个节点它的状态就丢掉，内存里只有一个节点。
+ * - 增量（AccessStatIncremental）：算到一半的状态存盘（exportState() / fromState()，节点的状态由
+ *   openNode() / closeNode() 一个一个地交进交出），下一轮只喂新来的批次。全站的累计都是求和、集合和按用户的字节表，
+ *   接着加和一次喂完结果一样；每个节点的行在 closeNode() 时按它到目前为止的累计重新算。
  *
  * 明细行（见 AccessLogBatch）：user  start  seconds  tcp|udp  host  port  outbound  source  up  down  finished
  *
@@ -18,6 +24,9 @@ use App\Services\Abuse\AbuseBatchScan;
  */
 final class AccessStatAccumulator
 {
+    /** exportState() 的格式版本：改了里面的结构就加一，存盘的旧状态会被当成没有、整天重算一次 */
+    public const STATE_FORMAT = 1;
+
     public const ALL = '';
     public const OTHER = '(other)';
     public const UNSORTED = '(未归类)';
@@ -90,10 +99,8 @@ final class AccessStatAccumulator
     /** @var array<int,array<string,mixed>> 用户 => 合计 */
     private array $users = [];
 
-    // —— 当前节点的累计：一个节点的批次要连着喂，换节点时结成行、清掉 ——
+    // —— 当前节点的累计：只有正在喂的这一个节点在内存里，换节点时结成行、交出状态（closeNode） ——
     private ?string $node = null;
-    /** @var array<string,true> */
-    private array $seenNodes = [];
     /** @var array<string,mixed> */
     private array $nDay;
     /** @var array<int,array<string,mixed>> */
@@ -104,10 +111,12 @@ final class AccessStatAccumulator
     private array $nSites = [];
     /** @var array<int,array<int,true>> 用户 => 站点序号 */
     private array $nSiteUsers = [];
-    /** 各节点已经结好的行 */
-    private array $nodeDayRows = [];
-    private array $nodeHourRows = [];
-    private array $nodeRankRows = [];
+    /**
+     * 各节点结好的行（最近一次 closeNode() 时的累计）。这里有的节点状态已经交出去了：再喂它要先 openNode() 把状态放回来。
+     *
+     * @var array<string,array{day:array<string,mixed>,hour:list<array<string,mixed>>,rank:list<array<string,mixed>>}>
+     */
+    private array $nodeRows = [];
 
     /** @var array<string,int> 域名 => 站点序号 */
     private array $siteOf = [];
@@ -137,8 +146,9 @@ final class AccessStatAccumulator
     }
 
     /**
-     * 并入一段解压后的明细。**同一个节点的批次要连着喂**（先喂完一个节点再喂下一个）：
-     * 每个节点自己的排行只在喂它的时候占内存，换节点时结成行。
+     * 并入一段解压后的明细。换了节点就先把上一个节点结成行（closeNode），它的状态随之丢掉：
+     * 每个节点自己的排行只在喂它的时候占内存。所以一个节点结过行以后再喂它，要先用 openNode() 把它的状态放回来，
+     * 否则会抛错（不然这个节点前面的数就悄悄丢了）。
      *
      * @param string $node "{type}-{id}"
      * @param int $hour 批次所在的小时（面板时区，0–23）
@@ -146,12 +156,10 @@ final class AccessStatAccumulator
     public function feed(string $text, string $node, int $hour): void
     {
         if ($node !== $this->node) {
-            $this->closeNode();
-            if (isset($this->seenNodes[$node])) {
-                throw new \LogicException("访问分析：节点 {$node} 的批次没有连着喂");
+            if (isset($this->nodeRows[$node])) {
+                throw new \LogicException("访问分析：节点 {$node} 已经结过行，要接着喂先用 openNode() 把它的状态放回来");
             }
-            $this->node = $node;
-            $this->seenNodes[$node] = true;
+            $this->openNode($node);
         }
         $hour = max(0, min(23, $hour));
         foreach (explode("\n", $text) as $line) {
@@ -399,20 +407,54 @@ final class AccessStatAccumulator
         }
     }
 
-    /** 当前节点喂完了：把它的当天合计、各小时、出站和站点排行结成行，清掉占的内存 */
-    private function closeNode(): void
+    /**
+     * 开始（或接着）喂一个节点。$state 是这个节点上一次 closeNode() 交出的状态；不给就从零开始。
+     * 正在喂的是别的节点时，先把它结成行（它的状态丢掉：要留着就先自己调 closeNode() 拿走）。
+     *
+     * @param array<string,mixed>|null $state
+     */
+    public function openNode(string $node, ?array $state = null): void
     {
-        if ($this->node === null) {
+        if ($this->node === $node) {
+            if ($state !== null) {
+                throw new \LogicException("访问分析：节点 {$node} 正在喂，不能再放一份状态进来");
+            }
             return;
         }
-        [$type, $id] = self::splitNode($this->node);
-        $this->nodeDayRows[] = $this->dayRow($type, $id, $this->nDay, count($this->nSites));
+        $this->closeNode();
+        if ($state !== null && ($state['format'] ?? null) !== self::STATE_FORMAT) {
+            throw new \UnexpectedValueException("访问分析：节点 {$node} 的状态格式不对");
+        }
+        $this->node = $node;
+        $this->nDay = $state['day'] ?? self::emptyDay();
+        $this->nHours = $state['hours'] ?? [];
+        $this->nOut = $state['out'] ?? [];
+        $this->nSites = $state['sites'] ?? [];
+        $this->nSiteUsers = $state['site_users'] ?? [];
+    }
+
+    /**
+     * 当前节点喂完了（这一轮）：按它到目前为止的累计结成行（替换它上一次结的行），交出它的状态、清掉占的内存。
+     * 没有正在喂的节点时返回 null。
+     *
+     * @return array<string,mixed>|null 交给 openNode() 就能接着喂
+     */
+    public function closeNode(): ?array
+    {
+        if ($this->node === null) {
+            return null;
+        }
+        $node = $this->node;
+        [$type, $id] = self::splitNode($node);
+        $hourRows = [];
+        $rankRows = [];
+        $dayRow = $this->dayRow($type, $id, $this->nDay, count($this->nSites));
         ksort($this->nHours);
         foreach ($this->nHours as $hour => $h) {
-            $this->nodeHourRows[] = self::hourRow((int) $hour, $type, $id, $h);
+            $hourRows[] = self::hourRow((int) $hour, $type, $id, $h);
         }
         foreach ($this->nOut as $name => $o) {
-            $this->nodeRankRows[] = $this->outboundRow($type, $id, (string) $name, $o);
+            $rankRows[] = $this->outboundRow($type, $id, (string) $name, $o);
         }
 
         // 站点：流量最大的 SITES_PER_NODE 个各一行，其余（和已经并进 other 的）并成一行
@@ -456,22 +498,113 @@ final class AccessStatAccumulator
         foreach ($top as $idx => $users) {
             $s = $this->nSites[$idx];
             $site = (string) $this->siteNames[$idx];
-            $this->nodeRankRows[] = $this->rankRow('site', $type, $id, $site, $this->service($site)[0] ?? null, [
+            $rankRows[] = $this->rankRow('site', $type, $id, $site, $this->service($site)[0] ?? null, [
                 'users' => $users, 'conns' => $s[0], 'silent' => $s[1], 'up' => $s[2], 'down' => $s[3],
             ]);
         }
         if ($otherSites > 0) {
-            $this->nodeRankRows[] = $this->rankRow('site', $type, $id, self::OTHER, null, [
+            $rankRows[] = $this->rankRow('site', $type, $id, self::OTHER, null, [
                 'users' => $otherUsers, 'conns' => $other[0], 'silent' => $other[1], 'up' => $other[2], 'down' => $other[3],
             ], ['sites' => $otherSites]);
         }
+        $this->nodeRows[$node] = ['day' => $dayRow, 'hour' => $hourRows, 'rank' => $rankRows];
 
+        $state = [
+            'format' => self::STATE_FORMAT,
+            'day' => $this->nDay,
+            'hours' => $this->nHours,
+            'out' => $this->nOut,
+            'sites' => $this->nSites,
+            'site_users' => $this->nSiteUsers,
+        ];
         $this->node = null;
         $this->nDay = self::emptyDay();
         $this->nHours = [];
         $this->nOut = [];
         $this->nSites = [];
         $this->nSiteUsers = [];
+        return $state;
+    }
+
+    /** 当前正在喂的节点 */
+    public function currentNode(): ?string
+    {
+        return $this->node;
+    }
+
+    /** 这个节点结过行（它的状态在外面，接着喂要先 openNode() 放回来） */
+    public function hasNode(string $node): bool
+    {
+        return isset($this->nodeRows[$node]);
+    }
+
+    /**
+     * 全站的累计（不含节点自己的状态，那些由 closeNode() 交出），存盘后用 fromState() 接着喂。
+     * 要先 closeNode()：正在喂的节点的状态不在这里面。
+     *
+     * @return array<string,mixed>
+     */
+    public function exportState(): array
+    {
+        if ($this->node !== null) {
+            throw new \LogicException("访问分析：节点 {$this->node} 还没结行，先 closeNode() 拿走它的状态再导出");
+        }
+        return [
+            'format' => self::STATE_FORMAT,
+            'records' => $this->records,
+            'all' => $this->all,
+            'hours_all' => $this->hoursAll,
+            'out_all' => $this->outAll,
+            'site_idx' => $this->siteIdx,
+            'site_names' => $this->siteNames,
+            'site_up' => $this->siteUp,
+            'site_down' => $this->siteDown,
+            'site_silent' => $this->siteSilent,
+            'user_bytes' => $this->userBytes,
+            'user_conns' => $this->userConns,
+            'pairs' => $this->pairs,
+            'folded' => $this->folded,
+            'pair_cap' => $this->pairCap,
+            'ports' => $this->ports,
+            'net_bytes' => $this->netBytes,
+            'net_totals' => $this->netTotals,
+            'ip_users' => $this->ipUsers,
+            'users' => $this->users,
+            'node_rows' => $this->nodeRows,
+        ];
+    }
+
+    /**
+     * 从 exportState() 存下的状态接着算。格式版本对不上时抛 UnexpectedValueException，调用方应当整天重算。
+     *
+     * @param array<string,mixed> $state
+     */
+    public static function fromState(SiteClassifier $classifier, array $state): self
+    {
+        if (($state['format'] ?? null) !== self::STATE_FORMAT) {
+            throw new \UnexpectedValueException('访问分析：存盘的汇总状态格式不对');
+        }
+        $acc = new self($classifier, (int) $state['pair_cap']);
+        $acc->records = (int) $state['records'];
+        $acc->all = $state['all'];
+        $acc->hoursAll = $state['hours_all'];
+        $acc->outAll = $state['out_all'];
+        $acc->siteIdx = $state['site_idx'];
+        $acc->siteNames = $state['site_names'];
+        $acc->siteUp = $state['site_up'];
+        $acc->siteDown = $state['site_down'];
+        $acc->siteSilent = $state['site_silent'];
+        $acc->userBytes = $state['user_bytes'];
+        $acc->userConns = $state['user_conns'];
+        $acc->pairs = (int) $state['pairs'];
+        $acc->folded = (int) $state['folded'];
+        $acc->ports = $state['ports'];
+        $acc->netBytes = $state['net_bytes'];
+        $acc->netTotals = $state['net_totals'];
+        $acc->ipUsers = $state['ip_users'];
+        $acc->users = $state['users'];
+        $acc->nodeRows = $state['node_rows'];
+        return $acc;
     }
 
     /** 连接时长落在哪一格：上沿是 0.1 × 2^(格/4) 秒 */
@@ -510,7 +643,8 @@ final class AccessStatAccumulator
     }
 
     /**
-     * 汇总结果，键是表名（不含前缀），值是要插入的行（不含 dt）。喂完当天所有批次后调一次。
+     * 汇总结果，键是表名（不含前缀），值是要插入的行（不含 dt）。喂完（这一轮的）批次后调。
+     * 会先把正在喂的节点结成行（它的状态随之丢掉：增量用的话先自己 closeNode() 拿走）。
      *
      * @return array<string,array<int,array<string,mixed>>>
      */
@@ -530,10 +664,18 @@ final class AccessStatAccumulator
             $outbounds[] = $this->outboundRow('', 0, (string) $name, $o);
         }
         $distinctSites = count($this->siteIdx) + $this->folded;
+        $nodeDays = [];
+        $nodeHours = [];
+        $nodeRanks = [];
+        foreach ($this->nodeRows as $rows) {
+            $nodeDays[] = $rows['day'];
+            $nodeHours[] = $rows['hour'];
+            $nodeRanks[] = $rows['rank'];
+        }
         return [
-            'day' => $this->records > 0 ? [$this->dayRow('', 0, $this->all, $distinctSites), ...$this->nodeDayRows] : [],
-            'rank' => array_merge($sites, $services, $this->portRows(), $outbounds, $this->sourceRows(), $this->nodeRankRows),
-            'hour' => array_merge($hours, $this->nodeHourRows),
+            'day' => $this->records > 0 ? [$this->dayRow('', 0, $this->all, $distinctSites), ...$nodeDays] : [],
+            'rank' => array_merge($sites, $services, $this->portRows(), $outbounds, $this->sourceRows(), ...$nodeRanks),
+            'hour' => array_merge($hours, ...$nodeHours),
             'user' => $this->userRows($userSites),
             'site_user' => $siteTop,
         ];

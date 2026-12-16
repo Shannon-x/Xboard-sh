@@ -1368,6 +1368,22 @@ class OrderService
         $this->user->plan_id = $plan->id;
         $this->user->group_id = $plan->group_id;
 
+        // 过期后才续费：旧周期已经结束，这一单就是新周期的开始，必须重置流量。
+        // 定时重置（TrafficResetService::batchCheckReset）只处理未过期用户，到期那一刻排定的
+        // 重置会被跳过；若这里照「续费=叠加」处理，到期日从付款时刻起算、next_reset_at 又被
+        // UserObserver 按新到期日重排到一个月后，上个周期用掉的流量就整月带进新周期。
+        // 真实事故（工单 #6581 / #6616）：到期后 23 分钟、3 天才续费，已用 283G/300G、
+        // 550G/550G 原样留着；前者没到「重开周期」的 95% 阈值，后者被条件③挡住。
+        if ($this->isRenewalAfterExpiry($order, $oldExpiredAt)) {
+            $this->user->expired_at = $this->getTime((string) $order->period, time());
+            $this->user->setRelation('plan', $plan);
+            $this->user->transfer_topup = 0;
+            if (!app(TrafficResetService::class)->performReset($this->user, TrafficResetLog::SOURCE_ORDER)) {
+                throw new \RuntimeException('过期续费开新周期失败：流量重置未成功');
+            }
+            return;
+        }
+
         if ($this->shouldRestartRenewalCycle(
             $order,
             $oldExpiredAt,
@@ -1390,6 +1406,20 @@ class OrderService
 
         $this->user->transfer_enable = (int) $this->user->transfer_enable + $topup;
         $this->user->expired_at = $this->getTime($order->period, $this->user->expired_at);
+    }
+
+    /**
+     * 续费付款时，旧订阅是否已经过期（旧到期日不晚于现在）。
+     *
+     * 过期后再续不是「接着上个周期」，而是新开一个周期：时长本来就从付款时刻起算
+     * （见 getTime），流量也要跟着清零。一次性订阅（expired_at 为 null）不算，
+     * 新购在上面已经重置过，也不算。
+     */
+    private function isRenewalAfterExpiry(Order $order, ?int $oldExpiredAt): bool
+    {
+        return (int) $order->type === Order::TYPE_RENEWAL
+            && $oldExpiredAt !== null
+            && $oldExpiredAt <= time();
     }
 
     /**

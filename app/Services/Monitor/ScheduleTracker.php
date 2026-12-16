@@ -17,9 +17,10 @@ use Illuminate\Support\Facades\Log;
  * after 在 runInBackground 命令结束后的 schedule:finish 里执行，那时退出码已经写进 $event->exitCode。
  *
  * 判定（status()）：
- *   overdue —— 到点 grace 秒后还没开始（上一次还卡着占着锁、或调度根本没派它）；带时间窗的任务不判断
+ *   overdue —— 到点 grace 秒后还没开始（上一次还卡着占着锁、或调度根本没派它）；带时间窗的任务不判断。
+ *              允许长跑的命令（monitor.schedule_long_running）上一轮还在跑、没超过它的上限时不算，见 longRunLimit()
  *   failed  —— 最近一次退出码非 0
- *   running —— 已开始、还没结束
+ *   running —— 已开始、还没结束；跑得比调度间隔还长时 long_run = true（只有允许长跑的命令会出现）
  *   ok / never（从开始记录以来还没到过点）
  */
 final class ScheduleTracker
@@ -69,6 +70,13 @@ final class ScheduleTracker
         'mail:delivery-digest' => '邮件投递日报',
         'horizon:snapshot' => '队列指标快照',
         'monitor:check' => '面板巡检',
+        'access-log:rollup' => '访问分析汇总',
+        'access-log:flush' => '访问记录小计入库',
+        'access-log:prune' => '访问记录清理',
+        'abuse:check' => '滥用预警扫描',
+        'abuse:digest' => '滥用预警日报',
+        'backup:database' => '数据库备份',
+        'node:push-expired' => '到期用户推给节点',
     ];
 
     public static function attach(Schedule $schedule): void
@@ -182,10 +190,15 @@ final class ScheduleTracker
         $startedAt = (int) ($record['started_at'] ?? 0);
         $finishedAt = (int) ($record['finished_at'] ?? 0);
         $running = $startedAt > 0 && $startedAt > $finishedAt;
+        $runningFor = $running ? max(0, $now - $startedAt) : 0;
         $exitCode = isset($record['exit_code']) ? (int) $record['exit_code'] : null;
+        // 允许长跑的命令，这一轮还在它的上限之内：到点的几轮被 withoutOverlapping 的锁挡住是正常的
+        $maxSeconds = self::longRunLimit($name);
+        $withinLongRun = $running && $maxSeconds > 0 && $runningFor < $maxSeconds;
 
         // 该跑的时间过了 grace 秒还没开始：上一次开始（没有记录就从开始记录那一刻算）早于那次该跑的时间
-        $overdue = $judgedDue !== null
+        $overdue = !$withinLongRun
+            && $judgedDue !== null
             && max($startedAt, $since) < $judgedDue - 30
             && !self::hasTimeWindow($event);
 
@@ -206,13 +219,54 @@ final class ScheduleTracker
             'previous_due_at' => $previousDue,
             'started_at' => $startedAt ?: null,
             'finished_at' => $finishedAt ?: null,
-            'duration' => $running ? $now - $startedAt : ($record['duration'] ?? null),
+            'duration' => $running ? $runningFor : ($record['duration'] ?? null),
             'running' => $running,
+            // 这一轮已经跑得比调度间隔还长（只有允许长跑、还没超上限的命令会是 true；超了就是 overdue）
+            'long_run' => $withinLongRun && $interval !== null && $runningFor > $interval,
+            'max_seconds' => $maxSeconds > 0 ? $maxSeconds : null,
             'exit_code' => $exitCode,
             'failures' => (int) ($record['failures'] ?? 0),
             'last_success_at' => isset($record['last_success_at']) ? (int) $record['last_success_at'] : null,
             'status' => $status,
         ];
+    }
+
+    /**
+     * 允许长跑的命令一轮最多跑多少秒（0 = 不在表里，照常判断）。
+     *
+     * 访问分析汇总（access-log:rollup）在数据多的晚上一轮要一个多小时，比 15 分钟的间隔长得多：上一轮还在跑，
+     * 后面到点的几轮被 withoutOverlapping 的锁挡住、不会触发「开始」回调，原来的判断就把它报成「没按时跑」，
+     * 级别 critical，外部心跳跟着变红（2026-12-15 起几乎每晚都这样）。表里的命令这一轮还在跑、没超过上限时
+     * 不算没按时跑；超过了照旧按卡死报。上限应等于调度里 withoutOverlapping(分钟) 的锁时长：过了它锁会自动释放，
+     * 那时还没结束就是真卡住了。不在表里的命令（例如 check:order）判断方式完全不变。
+     *
+     * 配置 monitor.schedule_long_running 可以是数组（命令 => 秒），也可以是环境变量那样的字符串
+     * "access-log:rollup=10800,foo:bar=600"；空字符串 / 空数组 = 空表，恢复原来的判断。
+     */
+    public static function longRunLimit(string $name): int
+    {
+        return self::longRunLimits()[$name] ?? 0;
+    }
+
+    /** @return array<string, int> */
+    public static function longRunLimits(): array
+    {
+        $raw = config('monitor.schedule_long_running', []);
+        if (is_string($raw)) {
+            $parsed = [];
+            foreach (preg_split('/[\s,;]+/', $raw, -1, PREG_SPLIT_NO_EMPTY) ?: [] as $pair) {
+                [$command, $seconds] = array_pad(explode('=', $pair, 2), 2, '');
+                $parsed[trim($command)] = (int) $seconds;
+            }
+            $raw = $parsed;
+        }
+        $limits = [];
+        foreach (is_array($raw) ? $raw : [] as $command => $seconds) {
+            if (is_string($command) && $command !== '' && (int) $seconds > 0) {
+                $limits[$command] = (int) $seconds;
+            }
+        }
+        return $limits;
     }
 
     /**

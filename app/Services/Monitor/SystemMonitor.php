@@ -138,6 +138,15 @@ final class SystemMonitor
             } elseif ($task['status'] === 'failed' && $task['failures'] >= $failuresToAlert) {
                 $add("schedule:failed:{$task['command']}", 'warning', "{$label}连续 {$task['failures']} 次失败",
                     "最近一次退出码 {$task['exit_code']}，详情看 storage/logs。");
+            } elseif ($task['status'] === 'running' && !empty($task['long_run'])) {
+                // 允许长跑的命令（monitor.schedule_long_running）这一轮比调度间隔长、还没超上限：只在仪表盘提示，
+                // 不告警、不影响外部心跳。超过上限会变成上面的 overdue
+                $ran = (int) ($task['duration'] ?? 0);
+                $add("schedule:long_run:{$task['command']}", 'info',
+                    "{$task['label']}这一轮已跑 " . self::duration($ran) . '，期间到点的几轮顺延',
+                    '调度间隔 ' . self::duration((int) $task['interval']) . '；上一轮还在跑时后面到点的会被锁挡住，属正常。'
+                    . (isset($task['max_seconds']) ? '超过 ' . self::duration((int) $task['max_seconds']) . '还没结束才按卡住告警。' : ''),
+                    false);
             }
         }
 

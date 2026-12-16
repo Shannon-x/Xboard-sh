@@ -443,7 +443,7 @@ class SystemMonitorTest extends TestCase
     {
         // 访问分析汇总每 15 分钟一次，晚上一轮要一个多小时：上一轮还在跑，后面到点的几轮被锁挡住、不会触发「开始」
         $event = $this->event('access-log:rollup');
-        $this->assertSame(['access-log:rollup' => 10800], ScheduleTracker::longRunLimits(), '上限等于 withoutOverlapping(180) 的锁时长');
+        $this->assertSame(['access-log:rollup' => 10800, 'access-log:rollup-shadow' => 3600], ScheduleTracker::longRunLimits(), '上限等于各自 withoutOverlapping 的锁时长');
         $now = mktime(23, 10, 30, 6, 1, 2026);
         $since = $now - 86400;
         $running = fn (int $for) => ['started_at' => $now - $for, 'finished_at' => $now - $for - 60, 'exit_code' => 0];

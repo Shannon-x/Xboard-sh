@@ -35,10 +35,14 @@ return [
      * 允许一轮跑得比调度间隔长的定时任务：命令名 => 一轮最长允许跑多少秒。上一轮还在跑、没超过这个时间时，
      * 后面到点的几轮被 withoutOverlapping 的锁挡住属于正常，不算「没按时跑」，仪表盘显示「这一轮已跑 N 分钟」；
      * 超过了仍按卡死报 critical。秒数要等于 Kernel 里这条命令 withoutOverlapping(分钟) 的锁时长（访问分析汇总是
-     * 180 分钟）：锁到期会自动释放，那时还没结束就是真卡住了。不在表里的命令判断方式不变。
-     * 环境变量写成 "命令=秒,命令=秒"；设成空字符串就是空表，立刻恢复原来的判断。见 ScheduleTracker::longRunLimit()
+     * 180 分钟，它的影子运行是 60 分钟：第一轮要从头算当天，可能要二三十分钟）：锁到期会自动释放，那时还没结束就是真卡住了。不在表里的命令判断方式不变。
+     * 环境变量写成 "命令=秒,命令=秒"，不设就用下面的默认；设成空字符串就是空表，立刻恢复原来的判断。
+     * 见 ScheduleTracker::longRunLimit()
      */
-    'schedule_long_running' => env('MONITOR_SCHEDULE_LONG_RUNNING', 'access-log:rollup=10800'),
+    'schedule_long_running' => env('MONITOR_SCHEDULE_LONG_RUNNING') ?? [
+        'access-log:rollup' => 10800,
+        'access-log:rollup-shadow' => 3600,
+    ],
 
     // 定时任务连续失败（退出码非 0）几次才告警：汇率接口这类偶发失败不值得半夜叫人
     'schedule_failures_to_alert' => (int) env('MONITOR_SCHEDULE_FAILURES', 3),

@@ -15,9 +15,14 @@ use Illuminate\Support\Facades\DB;
  * 迟到的批次（节点断线后补传，面板最多收 8 天前的）只会让那一天再算一遍。
  *
  * 当天会被反复重算（每轮读回当天到目前为止的全部批次），换来的是每张表都是某一天的完整、准确的结果，
- * 去重的用户数、站点数不用估。代价是越到晚上越慢：线上实测一小时约 250 万行，重算的速度约每秒 6 万行，
- * 中午重算一遍要一两分钟，到深夜要十几二十分钟。所以重算的间隔跟着耗时走（REFRESH_FACTOR）：
+ * 去重的用户数、站点数不用估。代价是越到晚上越慢：2026-12-14 节点换成 gemini 后一天 1.7 亿行，
+ * 深夜一轮要一个多小时（大部分时间在等 S3 往返）。所以重算的间隔跟着耗时走（REFRESH_FACTOR）：
  * 算得快的时候每轮都算，算得慢了就隔几轮算一次，重算占用的时间不超过四分之一。
+ *
+ * 增量汇总（AccessStatIncremental）每轮只下载、只喂新批次，由 config('access_stat.mode') 切换：
+ *   full        —— 只用这里的整天重算（默认）
+ *   shadow      —— 整天重算照常写生产表；增量另跑一份（access-log:rollup-shadow），结果只写成 JSON 供对比
+ *   incremental —— 增量写生产表，整天重算不再跑
  */
 final class AccessStatRollup
 {
@@ -43,10 +48,19 @@ final class AccessStatRollup
         'site_user' => 'v2_access_stat_site_user',
     ];
 
+    public const MODES = ['full', 'shadow', 'incremental'];
+
     public function __construct(
         private readonly AccessLogStorage $storage,
         private readonly SiteClassifier $classifier,
     ) {
+    }
+
+    /** 汇总的模式（ACCESS_STAT_MODE）：full / shadow / incremental，写错了按 full */
+    public static function mode(): string
+    {
+        $mode = strtolower(trim((string) config('access_stat.mode', 'full')));
+        return in_array($mode, self::MODES, true) ? $mode : 'full';
     }
 
     /**
@@ -187,7 +201,22 @@ final class AccessStatRollup
         $rows = $acc->rows();
         $tookMs = (int) round((microtime(true) - $started) * 1000);
         $peakMb = (int) round(memory_get_peak_usage(true) / 1048576);
-        DB::transaction(function () use ($dt, $rows, $files, $maxId, $unreadable, $acc, $tookMs) {
+        self::writeTables($dt, $rows, [
+            'files' => $files, 'max_file_id' => $maxId, 'records' => $acc->records(), 'unreadable' => $unreadable, 'took_ms' => $tookMs,
+        ]);
+
+        return ['files' => $files, 'records' => $acc->records(), 'unreadable' => $unreadable, 'took_ms' => $tookMs, 'peak_mb' => $peakMb];
+    }
+
+    /**
+     * 在一个事务里把这一天在 5 张表里的行整体换掉，并记下汇总进度（整天重算和增量共用）。
+     *
+     * @param array<string,array<int,array<string,mixed>>> $rows AccessStatAccumulator::rows()
+     * @param array{files:int,max_file_id:int,records:int,unreadable:int,took_ms:int} $meta
+     */
+    public static function writeTables(string $dt, array $rows, array $meta): void
+    {
+        DB::transaction(function () use ($dt, $rows, $meta) {
             foreach (self::TABLES as $key => $table) {
                 DB::table($table)->where('dt', $dt)->delete();
                 foreach (array_chunk($rows[$key], self::INSERT_CHUNK) as $chunk) {
@@ -195,17 +224,15 @@ final class AccessStatRollup
                 }
             }
             DB::table('v2_access_stat_rollup')->updateOrInsert(['dt' => $dt], [
-                'files' => $files,
-                'max_file_id' => $maxId,
-                'records' => $acc->records(),
-                'unreadable' => $unreadable,
+                'files' => $meta['files'],
+                'max_file_id' => $meta['max_file_id'],
+                'records' => $meta['records'],
+                'unreadable' => $meta['unreadable'],
                 'version' => self::VERSION,
-                'took_ms' => $tookMs,
+                'took_ms' => $meta['took_ms'],
                 'rolled_at' => now()->getTimestamp(),
             ]);
         });
-
-        return ['files' => $files, 'records' => $acc->records(), 'unreadable' => $unreadable, 'took_ms' => $tookMs, 'peak_mb' => $peakMb];
     }
 
     /** 过了保留期的汇总（和明细一样久） */

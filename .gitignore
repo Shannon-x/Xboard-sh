@@ -47,3 +47,5 @@ docs/AUDIT_REPORT_*.md
 # Rust 邮件投递服务：构建产物；面板镜像不需要它的源码（它有自己的镜像）
 /mail-relay/target
 /storage/mail-spool/*
+# 访问分析增量汇总的中间状态（线上放 /storage，见 docs/access-stat.md「增量汇总」）
+/storage/access-stat/

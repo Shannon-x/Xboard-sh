@@ -71,6 +71,7 @@ final class ScheduleTracker
         'horizon:snapshot' => '队列指标快照',
         'monitor:check' => '面板巡检',
         'access-log:rollup' => '访问分析汇总',
+        'access-log:rollup-shadow' => '访问分析增量汇总（影子）',
         'access-log:flush' => '访问记录小计入库',
         'access-log:prune' => '访问记录清理',
         'abuse:check' => '滥用预警扫描',

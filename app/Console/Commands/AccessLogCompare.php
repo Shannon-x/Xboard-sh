@@ -30,6 +30,9 @@ class AccessLogCompare extends Command
 
     public function handle(AccessStatStateStore $store): int
     {
+        // 生产表和影子结果两份都要读进内存（12-15 那天：排行 5.9 万行、站点×用户 6.7 万行），
+        // 命令行默认 128 MB 不够，线上第一次比对就超了。和 access-log:rollup 一样放宽到 1 GB
+        @ini_set('memory_limit', '1024M');
         if (!$this->option('date')) {
             $this->error('要用 --date 指定日期');
             return self::FAILURE;

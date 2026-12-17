@@ -18,7 +18,8 @@ use Illuminate\Support\Facades\Log;
  *
  * 判定（status()）：
  *   overdue —— 到点 grace 秒后还没开始（上一次还卡着占着锁、或调度根本没派它）；带时间窗的任务不判断。
- *              允许长跑的命令（monitor.schedule_long_running）上一轮还在跑、没超过它的上限时不算，见 longRunLimit()
+ *              允许长跑的命令（monitor.schedule_long_running）上一轮还在跑、没超过它的上限时不算，见 longRunLimit()；
+ *              它刚跑完、跑的时候被锁挡住的那个点也不算，等下一个点
  *   failed  —— 最近一次退出码非 0
  *   running —— 已开始、还没结束；跑得比调度间隔还长时 long_run = true（只有允许长跑的命令会出现）
  *   ok / never（从开始记录以来还没到过点）
@@ -196,9 +197,15 @@ final class ScheduleTracker
         // 允许长跑的命令，这一轮还在它的上限之内：到点的几轮被 withoutOverlapping 的锁挡住是正常的
         $maxSeconds = self::longRunLimit($name);
         $withinLongRun = $running && $maxSeconds > 0 && $runningFor < $maxSeconds;
+        // 允许长跑的命令上一轮刚跑完：它跑的时候到点的那几轮被锁挡住了，最近那个点算它顶过，等下一个点启动。
+        // 不这样的话，一轮跑完到下一个点启动之间（最长一个调度间隔）会被报成没按时跑（2026-12-16 线上就报了 12 分钟）。
+        // 下一个点过了宽限还没启动，judgedDue 往后挪，结束时间早于它，照常报
+        $coveredByLastRun = !$running && $maxSeconds > 0 && $judgedDue !== null
+            && $startedAt > 0 && $startedAt < $judgedDue && $finishedAt >= $judgedDue;
 
         // 该跑的时间过了 grace 秒还没开始：上一次开始（没有记录就从开始记录那一刻算）早于那次该跑的时间
         $overdue = !$withinLongRun
+            && !$coveredByLastRun
             && $judgedDue !== null
             && max($startedAt, $since) < $judgedDue - 30
             && !self::hasTimeWindow($event);

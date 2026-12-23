@@ -855,6 +855,10 @@ class UserController extends Controller
                 return $this->fail([422, 'user_ids不能为空']);
             }
         }
+        // 没选人、没筛选条件又没写明 scope=all 时不动手：少传一个参数就封掉全站，还会给所有人发邮件
+        if ($scope === 'all' && $request->input('scope') !== 'all') {
+            return $this->fail([422, '请选择要封禁的用户']);
+        }
 
         $sortType = strtoupper((string) $request->input('sort_type', 'DESC'));
         $sortType = in_array($sortType, ['ASC', 'DESC'], true) ? $sortType : 'DESC';

@@ -181,6 +181,18 @@ class UserBanTest extends TestCase
         $this->assertStringContainsString('新的说明', $this->lastMail()['html']);
     }
 
+    public function test_a_ban_request_that_names_nobody_is_refused(): void
+    {
+        $user = $this->user();
+        // 少传了 user_ids：以前会当成「全部用户」
+        $this->admin('POST', '/user/ban', ['reason_code' => 'sharing'])->assertStatus(422);
+        $this->admin('POST', '/user/ban', ['id' => $user->id, 'filter' => []])->assertStatus(422);
+        $this->assertFalse((bool) $user->fresh()->banned);
+        $this->assertSame(0, UserBan::count());
+
+        $this->admin('POST', '/user/ban', ['scope' => 'all', 'reason_code' => 'terms'])->assertOk()->assertJsonPath('data.banned', 1);
+    }
+
     public function test_editing_the_user_goes_through_the_same_path(): void
     {
         $user = $this->user();

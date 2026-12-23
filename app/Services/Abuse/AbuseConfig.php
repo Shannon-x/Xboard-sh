@@ -53,9 +53,9 @@ final class AbuseConfig
         // 扫描类规则不看的目标：拉代码走的就是 SSH。140.82.112.0/20 等是 GitHub 公布的网段
         'abuse_scan_ignore' => "github.com\ngitlab.com\nbitbucket.org\ngitee.com\nssh.dev.azure.com\nvs-ssh.visualstudio.com\n"
             . "140.82.112.0/20\n192.30.252.0/22\n185.199.108.0/22\n143.55.64.0/20",
-        // 封号后换号：封号之后多少天内注册的账号还拿来比；一个来源 IP 上的账号超过几个就当成大内网或公司出口，不比
+        // 封号后换号：封号之后多少天内注册的账号还拿来比；一个来源 IP 上最近几天的账号超过几个就当成大内网、公司出口或轮着用的地址，不比
         'abuse_return_days' => 30,
-        'abuse_return_shared' => 5,
+        'abuse_return_shared' => 2,
     ];
 
     /** 存成数组的两项 */

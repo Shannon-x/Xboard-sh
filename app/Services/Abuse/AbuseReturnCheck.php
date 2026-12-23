@@ -134,27 +134,30 @@ final class AbuseReturnCheck
         if ($wanted === []) {
             return [];
         }
-        // 今天和昨天还有谁用过这些 IP
-        $onIp = [];
-        foreach ([$local, $local->copy()->subDay()] as $day) {
-            $dt = $day->format('Y-m-d');
+        // 今天和昨天谁用过这些 IP 就比谁；IP 上一共有多少人按留着的全部天数数。
+        // 拨号和手机网络的 IP 会轮给不同的人，只看两天的话人还没到齐，会把后来轮到的人当成换号
+        $onIp = $recent = [];
+        for ($i = 0; $i <= self::LOOKBACK_DAYS; $i++) {
+            $dt = $local->copy()->subDays($i)->format('Y-m-d');
             for ($bucket = 0; $bucket < AbuseFeatures::SOURCE_BUCKETS; $bucket++) {
                 foreach ($this->state->hashAll("d:{$dt}:ip:{$bucket}") as $uid => $packed) {
                     foreach (str_split($packed, 4) as $digest) {
                         if (isset($wanted[$digest])) {
                             $onIp[$digest][(int) $uid] = true;
+                            if ($i < 2) {
+                                $recent[$digest][(int) $uid] = true;
+                            }
                         }
                     }
                 }
             }
         }
         $out = [];
-        foreach ($onIp as $digest => $uids) {
-            $others = array_diff_key($uids, $banned);
-            if (count($others) > $this->config->returnShared) {
+        foreach ($recent as $digest => $uids) {
+            if (count(array_diff_key($onIp[$digest], $banned)) > $this->config->returnShared) {
                 continue;
             }
-            foreach (array_keys($others) as $uid) {
+            foreach (array_keys(array_diff_key($uids, $banned)) as $uid) {
                 foreach (array_keys($wanted[$digest]) as $id) {
                     $out[$uid][$id] = ($out[$uid][$id] ?? 0) + 1;
                 }

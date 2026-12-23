@@ -174,6 +174,21 @@ class AbuseCoverageTest extends TestCase
         $this->assertSame(0, (int) DB::table('v2_user')->where('id', 101)->value('banned'), '只提示，不处置');
     }
 
+    public function test_an_ip_that_goes_round_between_strangers_links_nobody(): void
+    {
+        // 拨号、手机网络的 IP：7、8、39 三天前都用过，今天轮到新账号 101
+        $this->upload(array_map(fn(int $uid) => $this->row($uid, 'example.com', 443, ['src' => '203.0.113.70']), [7, 8, 39]));
+        $this->check();
+        DB::table('v2_user')->where('id', 7)->update(['banned' => 1, 'last_online_at' => now()->toDateTimeString(), 'updated_at' => now()->getTimestamp()]);
+
+        $this->travel(3)->days();
+        $this->makeUser(101, daysOld: 0);
+        $this->upload([$this->row(101, 'example.org', 443, ['src' => '203.0.113.70'])], $this->hour + 3 * 86400);
+        $this->check();
+
+        $this->assertSame([], $this->hits(), '两天内只有 101 一个，但这几天里用过的人多，不能当成换号');
+    }
+
     public function test_the_same_rare_target_links_a_new_account_to_a_banned_one(): void
     {
         DB::table('v2_user')->where('id', 7)->update(['banned' => 1, 'last_online_at' => '2026-12-06 10:00:00', 'updated_at' => now()->getTimestamp()]);

@@ -28,9 +28,14 @@ use Illuminate\Support\Facades\Log;
  *
  * 自动续费的硬规则：余额 ≥ 整笔应付才下单；下单后金额没归零就整体回滚，
  * 绝不扣一部分再留一个待付订单。失败通知同一到期日只发一次。
+ * 上次买的周期下架了，快捷续费可以换个在售周期给用户看，自动续费不行（auto_blocked）：
+ * 月付用户不能因为月付停售就被扣走一整年的钱。
  */
 class RenewService
 {
+    /** 能快捷续费、但不能自动续费：上次买的周期已下架，要用户自己选一个新周期 */
+    public const BLOCKED_PERIOD_WITHDRAWN = 'period_withdrawn';
+
     public static function siteEnabled(): bool
     {
         return (bool) admin_setting('auto_renew_enable', 1);
@@ -79,12 +84,15 @@ class RenewService
         $last = Order::where('user_id', $user->id)->where('status', Order::STATUS_COMPLETED)
             ->whereIn('type', [Order::TYPE_NEW_PURCHASE, Order::TYPE_RENEWAL, Order::TYPE_UPGRADE])
             ->orderByDesc('id')->first();
-        $period = $last && (int) $last->plan_id === (int) $plan->id ? PlanService::getPeriodKey((string) $last->period) : null;
+        $lastPeriod = $last && (int) $last->plan_id === (int) $plan->id ? PlanService::getPeriodKey((string) $last->period) : null;
+        $period = $lastPeriod;
         if ($period === null || !in_array($period, $priced, true)) {
             // 没有可参考的上一单，或它的周期已下架：优先月付，其次任何仍在售的周期
             $period = in_array(Plan::PERIOD_MONTHLY, $priced, true) ? Plan::PERIOD_MONTHLY : ($priced[0] ?? null);
         }
         if ($period === null) return $no('no_period', '套餐当前没有可购买的周期');
+        // 上次买的是周期付、但那个周期已下架：$period 是替用户挑的，只能给本人确认后下单，不能拿去自动扣款
+        $periodWithdrawn = $lastPeriod !== null && $lastPeriod !== Plan::PERIOD_ONETIME && $lastPeriod !== $period;
 
         try {
             (new PlanService($plan))->validatePurchase($user, $period);
@@ -104,6 +112,7 @@ class RenewService
             'amount' => $amount, 'list_amount' => $listAmount, 'discount' => $discount,
             'summary' => $this->summary($plan, $user, $quote['options']),
             'addons' => $this->addonChoices($plan, $user, $period, $quote['options']),
+            'auto_blocked' => $periodWithdrawn ? self::BLOCKED_PERIOD_WITHDRAWN : null,
         ];
     }
 
@@ -134,11 +143,12 @@ class RenewService
         return $choices;
     }
 
-    /** 自动续费开关状态与余额是否够下一次续费。 */
+    /** 自动续费开关状态与余额是否够下一次续费。amount=null：这份规格自动续不了，到期前不会扣款。 */
     public function autoState(User $user, array $spec): array
     {
         $balance = (int) ($user->balance ?? 0);
-        $amount = $spec['available'] ? (int) $spec['amount'] : null;
+        $blocked = $spec['auto_blocked'] ?? null;
+        $amount = $spec['available'] && $blocked === null ? (int) $spec['amount'] : null;
         return [
             'enabled' => (bool) $user->auto_renew,
             'site_enabled' => self::siteEnabled(),
@@ -148,35 +158,47 @@ class RenewService
             'balance' => $balance,
             'balance_enough' => $amount !== null && $balance >= $amount,
             'shortfall' => $amount !== null ? max(0, $amount - $balance) : null,
+            'blocked_reason' => $blocked,
         ];
     }
 
     /**
-     * 后台任务：为一个用户尝试自动续费。
+     * 后台任务：为一个用户尝试自动续费。$user 是圈人时读到的那一份：
+     * 它的到期日和此刻库里的不一样，说明期间已经续过（手动续费 / 另一个进程），不再扣第二次。
      * @return array{status: string, reason?: string, trade_no?: string, amount?: int, shortfall?: int}
      */
     public function attemptAutoRenew(User $user, bool $dryRun = false): array
     {
+        $selectedExpiry = (int) $user->expired_at;
         $user = User::find($user->id);
         if (!self::siteEnabled()) return ['status' => 'skipped', 'reason' => 'site_disabled'];
         if (!$user || !$user->auto_renew || $user->banned || !$user->plan_id) return ['status' => 'skipped', 'reason' => 'not_eligible'];
+        if ((int) $user->expired_at !== $selectedExpiry) return ['status' => 'skipped', 'reason' => 'expiry_changed'];
         if (app(UserService::class)->isNotCompleteOrderByUserId($user->id)) return ['status' => 'skipped', 'reason' => 'pending_order'];
 
         $spec = $this->resolveSpec($user);
+        if ($spec['available'] && $spec['auto_blocked'] !== null) {
+            $spec = ['available' => false, 'reason' => $spec['auto_blocked'], 'message' => '上次购买的付款周期已下架'];
+        }
         if (!$spec['available']) {
-            $this->notifyFailure($user, $spec, null);
+            if (!$dryRun) $this->notifyFailure($user, $spec, null);
             return ['status' => 'unavailable', 'reason' => $spec['reason']];
         }
         $shortfall = $spec['amount'] - (int) ($user->balance ?? 0);
         if ($shortfall > 0) {
-            $this->notifyFailure($user, $spec, $shortfall);
+            if (!$dryRun) $this->notifyFailure($user, $spec, $shortfall);
             return ['status' => 'insufficient', 'shortfall' => $shortfall];
         }
         if ($dryRun) return ['status' => 'would_renew', 'amount' => $spec['amount']];
 
         $plan = Plan::find($spec['plan_id']);
         try {
-            $order = DB::transaction(function () use ($user, $plan, $spec) {
+            $order = DB::transaction(function () use ($user, $plan, $spec, $selectedExpiry) {
+                // 拿到行锁再核一遍：两个进程同时处理同一个人，后拿到锁的看到到期日已经往后走了
+                $locked = User::lockForUpdate()->find($user->id);
+                if (!$locked || !$locked->auto_renew || (int) $locked->expired_at !== $selectedExpiry) {
+                    throw new \RuntimeException('expiry_changed');
+                }
                 $order = OrderService::createFromRequest($user, $plan, $spec['period'], null, $spec['options'], null);
                 // createFromRequest 里已按余额抵扣；报价到此刻之间余额被别处消费了就整体回滚，不留待付单
                 if ((int) $order->total_amount !== 0) {
@@ -187,6 +209,9 @@ class RenewService
                 return $order;
             });
         } catch (\Throwable $e) {
+            if ($e->getMessage() === 'expiry_changed') {
+                return ['status' => 'skipped', 'reason' => 'expiry_changed'];
+            }
             if ($e->getMessage() === 'balance_short') {
                 // 报价之后余额被别处花掉了：按此刻的余额重算差额（至少 1 分）
                 $shortfall = max(1, (int) $spec['amount'] - (int) (User::where('id', $user->id)->value('balance') ?? 0));
@@ -249,10 +274,13 @@ class RenewService
             } else {
                 $key = 'billing.auto_renew.reason.' . ($spec['reason'] ?? '');
                 $reason = Lang::has($key) ? __($key, ['detail' => (string) ($spec['message'] ?? '')]) : (string) ($spec['message'] ?? '');
+                // 只是原来的周期没了，套餐还能续：给续费页，让用户自己挑新周期。
                 // 原套餐续不了（下架 / 没有可买周期 / 当前配置买不了）：给套餐列表，让用户换一个
                 $lines = [
                     __('billing.auto_renew.failed_reason', ['reason' => $reason]),
-                    __('billing.auto_renew.failed_reason_next', ['url' => $plans]),
+                    ($spec['reason'] ?? '') === self::BLOCKED_PERIOD_WITHDRAWN
+                        ? __('billing.auto_renew.failed_period_next', ['url' => $plans . '?mode=renew'])
+                        : __('billing.auto_renew.failed_reason_next', ['url' => $plans]),
                 ];
             }
             return [__('billing.auto_renew.failed_subject'), implode("\n", $lines)];

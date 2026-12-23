@@ -228,8 +228,8 @@ class MailService
         if (!$full) {
             return false;
         }
-        $spec = app(RenewService::class)->resolveSpec($full);
-        return $spec['available'] && (int) ($full->balance ?? 0) >= (int) $spec['amount'];
+        $renew = app(RenewService::class);
+        return $renew->autoState($full, $renew->resolveSpec($full))['balance_enough'];
     }
 
     private function markLifecycle(User $user, int $stage): bool

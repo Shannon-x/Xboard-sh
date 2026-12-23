@@ -434,7 +434,7 @@ class AbuseRefinementTest extends TestCase
         $overview = $this->postJson($this->adminPath('/abuse/overview'))->assertOk()->json('data');
         $this->assertSame(2, $overview['watch_entries']);
         $rules = array_column($overview['rules'], null, 'rule');
-        $this->assertSame(['share', 'traffic', 'scan', 'spam', 'p2p', 'flood', 'watch', 'multi', 'bot'], array_keys($rules));
+        $this->assertSame(['share', 'traffic', 'scan', 'spam', 'p2p', 'flood', 'watch', 'multi', 'bot', 'return'], array_keys($rules));
         $metric = fn(string $rule, string $name) => array_column($rules[$rule]['metrics'], null, 'metric')[$name];
 
         $this->assertSame(

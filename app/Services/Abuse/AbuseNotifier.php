@@ -254,7 +254,7 @@ final class AbuseNotifier
         return sprintf(
             '- #%d %s%s：%s%s',
             $person['id'],
-            $user?->email ?? '（用户已不存在）',
+            $user->email ?? '（用户已不存在）',
             $user !== null ? '，' . date('Y-m-d', (int) $user->getRawOriginal('created_at')) . ' 注册' : '',
             implode('；', $parts),
             $nodes === [] ? '' : '。节点 ' . implode('、', $nodes)

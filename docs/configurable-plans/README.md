@@ -141,4 +141,4 @@ PHPUnit 使用隔离 PHP 8.4 容器和 SQLite 内存数据库，未连接生产�
 - `/user/plan/quote`（登录）响应新增 `order = {type, surplus_amount, payable, blocked}`：`OrderService::previewOrderType` 用内存 Order 干跑 `setOrderType`
   （只读库、不落盘），前端据此在确认按钮前展示"本单按更换配置处理，剩余价值 ¥x 已折抵"，并按 `afterDiscount(payable)` 算最终应付。
   `blocked` 非空（站点关闭套餐变更）时前端把原因当报价错误展示。游客报价与旧前端不受影响：纯新增键。
-- 自动续费不经过勾选步骤，永远按上次配置原样续（`attemptAutoRenew` 用 `spec.options`）。
+- 自动续费不经过勾选步骤，永远按上次配置原样续（`attemptAutoRenew` 用 `spec.options`）。上次的付款周期已下架时 `spec` 会换成在售周期供快捷续费用，同时带 `auto_blocked = period_withdrawn`，自动续费不扣款；`renew.auto` 里对应 `amount = null`、`blocked_reason = period_withdrawn`。

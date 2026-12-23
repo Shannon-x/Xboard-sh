@@ -8,6 +8,8 @@ use App\Models\Order;
 use App\Models\Plan;
 use App\Models\ServerGroup;
 use App\Models\User;
+use App\Services\Billing\BillingDocumentService;
+use App\Services\Mcp\McpAccountSettings;
 use App\Services\RenewService;
 use App\Utils\Helper;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -361,6 +363,105 @@ class AutoRenewTest extends TestCase
         $this->assertSame('unavailable', $service->attemptAutoRenew($unrenewable)['status']);
         Bus::assertDispatchedTimes(SendEmailJob::class, 1);
         $this->assertSame(1, Order::count(), '只有那笔手工造的待付单');
+    }
+
+    /** 上游 v2board #396：周期价格被清空（null）后，余额 0 的用户被免费续了一期。 */
+    public function test_a_period_without_a_price_is_never_renewed_for_free(): void
+    {
+        foreach ([['monthly' => null], ['monthly' => 0], []] as $prices) {
+            $plan = $this->plan(['prices' => $prices]);
+            $user = $this->user($plan, ['auto_renew' => 1, 'balance' => 0]);
+            $this->completedOrder($user, $plan, 'monthly');
+            $expiry = (int) $user->expired_at;
+
+            $result = (new RenewService())->attemptAutoRenew($user);
+            $this->assertSame(['status' => 'unavailable', 'reason' => 'no_period'], $result, json_encode($prices));
+            $this->assertSame($expiry, (int) $user->fresh()->expired_at);
+        }
+        $this->assertSame(0, Order::where('auto_renew', 1)->count());
+    }
+
+    public function test_never_charges_another_period_when_the_last_one_was_withdrawn(): void
+    {
+        config(['v2board.app_url' => 'https://www.example.test']);
+        $plan = $this->plan();
+        $user = $this->user($plan, ['auto_renew' => 1, 'balance' => 50000]);
+        $this->completedOrder($user, $plan, 'monthly');
+        $plan->update(['prices' => ['monthly' => null, 'yearly' => 100]]);   // 月付下架，只剩年付
+        $expiry = (int) $user->expired_at;
+        $service = new RenewService();
+
+        $this->assertSame(['status' => 'unavailable', 'reason' => 'period_withdrawn'], $service->attemptAutoRenew($user));
+        $user->refresh();
+        $this->assertSame(50000, (int) $user->balance, '月付用户不能被扣走一整年的钱');
+        $this->assertSame($expiry, (int) $user->expired_at);
+        $this->assertSame(0, Order::where('auto_renew', 1)->count());
+        Bus::assertDispatched(SendEmailJob::class, function (SendEmailJob $job) {
+            $content = (fn () => $this->params)->call($job)['template_value']['content'];
+            $this->assertStringContainsString('上次购买的付款周期已经下架，这次没有扣款', $content);
+            $this->assertStringContainsString('https://www.example.test/plans?mode=renew', $content);
+            return true;
+        });
+
+        // 快捷续费照旧给出在售周期（由本人确认后下单）；自动续费的状态与账单都不再说「会自动扣款」
+        $spec = $service->resolveSpec($user);
+        $this->assertTrue($spec['available']);
+        $this->assertSame('yearly', $spec['period']);
+        $auto = $service->autoState($user, $spec);
+        $this->assertSame('period_withdrawn', $auto['blocked_reason']);
+        $this->assertNull($auto['amount']);
+        $this->assertFalse($auto['balance_enough']);
+        $this->assertNull($auto['shortfall']);
+        $invoice = app(BillingDocumentService::class)->invoice($user, BillingDocumentService::STAGE_FIRST);
+        $this->assertFalse($invoice['auto_covered']);
+        $this->assertSame(__('billing.invoice.intro'), $invoice['intro']);
+        $mcp = McpAccountSettings::view($user)['auto_renew'];
+        $this->assertNull($mcp['renews']);
+        $this->assertStringContainsString('付款周期已下架', $mcp['cannot_renew_reason']);
+
+        // 用户自己按新周期续过一次之后，自动续费按新周期继续
+        $this->completedOrder($user, $plan, 'yearly', Order::TYPE_RENEWAL);
+        $this->assertSame('renewed', $service->attemptAutoRenew($user->fresh())['status']);
+        $this->assertSame(40000, (int) $user->fresh()->balance);
+    }
+
+    public function test_does_not_charge_twice_when_the_user_was_renewed_after_being_selected(): void
+    {
+        $plan = $this->plan();
+        $selected = $this->user($plan, ['auto_renew' => 1, 'balance' => 5000]);
+        // 命令圈完人、还没轮到他时，他自己续了一个月
+        User::where('id', $selected->id)->update(['expired_at' => (int) $selected->expired_at + 30 * 86400]);
+        $this->assertSame(['status' => 'skipped', 'reason' => 'expiry_changed'], (new RenewService())->attemptAutoRenew($selected));
+
+        // 报价之后、拿到行锁之前另一个进程先续上了
+        $raced = $this->user($plan, ['auto_renew' => 1, 'balance' => 5000]);
+        $service = new class extends RenewService {
+            public function resolveSpec(User $user): array
+            {
+                $spec = parent::resolveSpec($user);
+                User::where('id', $user->id)->update(['expired_at' => (int) $user->expired_at + 30 * 86400]);
+                return $spec;
+            }
+        };
+        $this->assertSame(['status' => 'skipped', 'reason' => 'expiry_changed'], $service->attemptAutoRenew($raced));
+
+        $this->assertSame(0, Order::count());
+        $this->assertSame(5000, (int) $selected->fresh()->balance);
+        $this->assertSame(5000, (int) $raced->fresh()->balance);
+    }
+
+    public function test_dry_run_sends_nothing_and_keeps_the_notice_for_the_real_run(): void
+    {
+        $short = $this->user($this->plan(), ['auto_renew' => 1, 'balance' => 300]);
+        $off = $this->user($this->plan(['name' => '停售', 'renew' => false]), ['auto_renew' => 1, 'balance' => 5000]);
+
+        $this->artisan('renew:auto', ['--dry-run' => true])->assertSuccessful();
+        Bus::assertNotDispatched(SendEmailJob::class);
+        $this->assertNull($short->fresh()->auto_renew_notified_at);
+        $this->assertNull($off->fresh()->auto_renew_notified_at);
+
+        $this->artisan('renew:auto')->assertSuccessful();
+        Bus::assertDispatchedTimes(SendEmailJob::class, 2);
     }
 
     public function test_command_only_touches_the_expiry_window_and_dry_run_creates_nothing(): void

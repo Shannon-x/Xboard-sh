@@ -586,7 +586,8 @@ class BillingDocumentService
         $planName = (string) ($spec['plan_name'] ?? ($plan?->name ?? ''));
 
         $autoCovered = $spec['available'] && $auto['enabled'] && $auto['site_enabled'] && $auto['balance_enough'];
-        $autoShort = $spec['available'] && $auto['enabled'] && $auto['site_enabled'] && !$auto['balance_enough'];
+        // shortfall 为 null：周期下架等原因自动续不了，不是余额不够，按普通账单让用户自己付
+        $autoShort = $spec['available'] && $auto['enabled'] && $auto['site_enabled'] && (int) $auto['shortfall'] > 0;
 
         $data = $this->base() + [
             'kind' => 'invoice',

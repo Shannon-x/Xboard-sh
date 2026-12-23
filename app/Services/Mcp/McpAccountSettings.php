@@ -39,13 +39,17 @@ final class McpAccountSettings
             'auto_renew' => [
                 'enabled' => $auto['enabled'],
                 'available_on_site' => $auto['site_enabled'],
-                'renews' => $spec['available'] ? "{$spec['plan_name']} · {$spec['period_name']}" : null,
+                'renews' => $auto['amount'] !== null ? "{$spec['plan_name']} · {$spec['period_name']}" : null,
                 'renew_amount_yuan' => $auto['amount'] !== null ? P::yuan($auto['amount']) : null,
                 'account_balance_yuan' => P::yuan($auto['balance']),
                 'balance_enough' => $auto['balance_enough'],
                 'shortfall_yuan' => $auto['shortfall'] !== null ? P::yuan($auto['shortfall']) : null,
                 'runs_hours_before_expiry' => $auto['lead_hours'],
-                'cannot_renew_reason' => $spec['available'] ? null : $spec['message'],
+                'cannot_renew_reason' => match (true) {
+                    !$spec['available'] => $spec['message'],
+                    $auto['blocked_reason'] === RenewService::BLOCKED_PERIOD_WITHDRAWN => '上次购买的付款周期已下架，不会自动扣款；客户自己选一个新周期续费一次后，自动续费会按新周期继续。',
+                    default => null,
+                },
                 'how_it_works' => '到期前按上面的规格用账户余额自动续一次；余额不够就不续，只发提醒邮件，不会留下扣了一半的订单。',
             ],
             'payg_auto_topup' => PaygService::isWallet($user, $payg) ? [

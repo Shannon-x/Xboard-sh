@@ -111,13 +111,18 @@ class MailLinkService
     }
 
     /**
-     * 处理Token登录
+     * 处理Token登录。令牌只认 Helper::guid() 签发的形态，且只能换一次：
+     * 两个请求同时拿同一个令牌来，只有真正删掉缓存键的那个能登录。
      *
      * @param string $token 登录令牌
      * @return int|null 用户ID或null
      */
     public function handleTokenLogin(string $token): ?int
     {
+        if (!preg_match('/\A[a-f0-9]{32}\z/', $token)) {
+            return null;
+        }
+
         $key = CacheKey::get('TEMP_TOKEN', $token);
         $userId = Cache::get($key);
 
@@ -131,7 +136,9 @@ class MailLinkService
             return null;
         }
 
-        Cache::forget($key);
+        if (!Cache::forget($key)) {
+            return null;
+        }
 
         return $userId;
     }

@@ -233,7 +233,8 @@ class AbuseAlertTest extends TestCase
         $this->assertSame(['203.0.113.7'], array_keys($u['peers']));
         $this->assertSame(2, $u['targets']['203.0.113.5:22']);
         $this->assertSame([1, ['mx.mail.example']], [$u['mail'], array_keys($u['mailHosts'])]);
-        $this->assertSame(1, $u['trackers']);
+        $this->assertSame([0, ['tracker.opentrackr.example' => 1]], [$u['trackers'], $u['trackerNames']], '只是名字像 tracker 的先另外记着');
+        $this->assertSame(2, count($u['sites']), '邮件服务器和 tracker 两个域名，中途上报的不算');
         $this->assertSame(['198.51.100.0/24', '2001:db8:aa::/48'], array_keys($u['prefixes']), '同一网段的两个地址只算一个');
         $this->assertSame([1, [], []], [$users[39]['conns'], $users[39]['peers'], $users[39]['sens']]);
 
@@ -573,7 +574,7 @@ class AbuseAlertTest extends TestCase
         $this->assertSame(0, AccessLogFile::whereNull('abuse_scanned_at')->count());
     }
 
-    public function test_the_daily_email_lists_new_alerts_by_rule(): void
+    public function test_the_daily_email_lists_people_and_is_sent_once_a_day(): void
     {
         $admin = $this->admin();
         admin_setting(['abuse_spam_conns' => 30, 'app_name' => 'Sufe']);
@@ -596,11 +597,11 @@ class AbuseAlertTest extends TestCase
         Bus::assertDispatched(SendEmailJob::class, 1);
         $mail = (fn() => $this->params)->call(Bus::dispatched(SendEmailJob::class)->first());
         $this->assertSame($admin->email, $mail['email']);
-        $this->assertSame('[Sufe] 滥用预警日报：新增 1 条', $mail['subject']);
+        $this->assertSame('[Sufe] 滥用预警日报：高危 1 个，反复触发 0 个', $mail['subject']);
         $content = $mail['template_value']['content'];
-        $this->assertStringContainsString('新增滥用预警 1 条，涉及 1 个用户；未处理的累计 1 条', $content);
-        $this->assertStringContainsString('【垃圾邮件】1 条', $content);
-        $this->assertStringContainsString('- #7 u7@example.test：一小时内发信端口的连接 40 次（阈值 30 次），12-07 18:00 起的一小时，节点 东京 1', $content);
+        $this->assertStringContainsString('共 1 个用户触发预警：高危 1 个，反复触发 0 个，其余 0 个。新增预警 1 条，未处理的累计 1 条', $content);
+        $this->assertStringContainsString('【高危，先看】1 个，全部列出', $content);
+        $this->assertStringContainsString('- #7 u7@example.test，2026-11-07 注册：垃圾邮件：一小时内发信端口的连接 40 次（阈值 30 次）。节点 东京 1', $content);
         $this->assertStringNotContainsString('扫描', $content, '标成误报的不进日报');
 
         // 当天发过就不再发；收件人可以另外指定

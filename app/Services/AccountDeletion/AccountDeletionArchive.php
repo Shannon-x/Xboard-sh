@@ -12,6 +12,7 @@ use App\Models\RechargeOrder;
 use App\Models\RefundRequest;
 use App\Models\Ticket;
 use App\Models\User;
+use App\Models\UserBan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
@@ -85,6 +86,7 @@ final class AccountDeletionArchive
             'tickets' => self::tickets($userId),
             'withdrawals' => self::withdrawals($userId),
             'enforcements' => self::enforcements($userId),
+            'bans' => self::bans($userId),
             'documents' => self::documents($userId),
         ];
     }
@@ -208,6 +210,26 @@ final class AccountDeletionArchive
                 'callback_no' => $v->callback_no ?: null,
                 'checked_at' => $v->checked_at ? (int) $v->checked_at : null,
                 'snapshot' => $v->enforce_snapshot,
+            ])->all();
+    }
+
+    /** 封禁记录：什么时候因为什么封的、怎么解封的 */
+    private static function bans(int $userId): array
+    {
+        if (!Schema::hasTable('v2_user_ban')) {
+            return [];
+        }
+        return UserBan::where('user_id', $userId)->orderByDesc('id')->limit(self::LIMIT)->get()
+            ->map(fn (UserBan $b) => [
+                'source' => $b->source,
+                'reason_code' => $b->reason_code,
+                'reason' => $b->reason,
+                'note' => $b->note,
+                'banned_at' => $b->banned_at,
+                'appeal_ticket_id' => $b->appeal_ticket_id,
+                'appeal_state' => $b->appealState(),
+                'lifted_at' => $b->lifted_at,
+                'lift_message' => $b->lift_message,
             ])->all();
     }
 

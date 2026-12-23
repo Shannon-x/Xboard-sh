@@ -4,6 +4,7 @@ namespace App\Http\Routes\V1;
 use App\Http\Controllers\V1\User\AccountDeletionController;
 use App\Http\Controllers\V1\User\CommController;
 use App\Http\Controllers\V1\User\AdvanceCycleController;
+use App\Http\Controllers\V1\User\BanController;
 use App\Http\Controllers\V1\User\BillingController;
 use App\Http\Controllers\V1\User\CouponController;
 use App\Http\Controllers\V1\User\EmailVerifyController;
@@ -118,6 +119,10 @@ class UserRoute
                 ->middleware('throttle:account-deletion');
             $router->post('/account-deletion/cancel', [AccountDeletionController::class, 'cancel'])
                 ->middleware('throttle:account-deletion');
+            // 封禁详情与申诉（都登记进 sufe-middleware-rs 的 pathname.rs）；被封的账号还能调哪些见 User::BANNED_ALLOWED
+            $router->get('/ban/status', [BanController::class, 'status']);
+            $router->post('/ban/appeal', [BanController::class, 'appeal'])
+                ->middleware('throttle:ban-appeal');
             // Billing：收据 / 账单归档、余额流水、邮箱投递自测
             $router->get('/billing/documents', [BillingController::class, 'documents']);
             $router->get('/balance/log', [BillingController::class, 'balanceLog']);

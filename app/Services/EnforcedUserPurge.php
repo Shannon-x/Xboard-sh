@@ -5,6 +5,8 @@ namespace App\Services;
 use App\Models\Order;
 use App\Models\PaymentVerification;
 use App\Models\User;
+use App\Models\UserBan;
+use App\Services\Ban\BanReason;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -13,7 +15,8 @@ use Illuminate\Support\Facades\Log;
  *
  * 删法与后台「用户 → 删除」完全一致（UserDeletionService）。删之前：
  * - 在锁内复核：仍在封禁中（管理员解封了的就不删）、不是管理员 / 客服、最近一次自动处置确实满了 180 天、
- *   封号后没有新的付款订单（有的话多半人工恢复过，留给管理员）；
+ *   封号后没有新的付款订单（有的话多半人工恢复过，留给管理员）、没有还没处理完的申诉、
+ *   不是解封之后管理员又因为别的原因封的；
  * - 处置快照 enforce_snapshot 原样保留，另记 deleted：删前的邮箱、注册时间、单号、累计付款，
  *   用户和订单删了也能从核验记录追溯；user_deleted_at 记删号时间，每日邮件据此汇总。
  */
@@ -88,7 +91,14 @@ final class EnforcedUserPurge
         if ($user->is_admin || $user->is_staff) {
             return '管理员 / 客服账号';
         }
-        $enforcedAt = $this->lastEnforcedAt((int) $user->id);
+        $ban = UserBan::activeFor((int) $user->id);
+        if ($ban && $ban->source === UserBan::SOURCE_ADMIN) {
+            return '当前是管理员因「' . BanReason::label($ban->reason_code) . '」封禁，不是付款异常自动封的，请到后台手动处理';
+        }
+        if ($ban && $ban->hasOpenAppeal()) {
+            return '申诉工单 #' . $ban->appeal_ticket_id . ' 还没处理完';
+        }
+        $enforcedAt = self::lastEnforcedAt((int) $user->id);
         if ($enforcedAt === null) {
             return '没有自动处置记录';
         }
@@ -157,7 +167,19 @@ final class EnforcedUserPurge
         return ['deleted' => $deleted, 'skipped' => $skipped];
     }
 
-    private function lastEnforcedAt(int $userId): ?int
+    /**
+     * 这个封禁中的用户预计哪天自动删号（给用户的通知、申诉页和后台显示）；不会自动删返回 null。
+     */
+    public static function scheduledFor(User $user, ?UserBan $ban): ?int
+    {
+        if (!$user->banned || $user->is_admin || $user->is_staff || $ban?->source !== UserBan::SOURCE_PAYMENT) {
+            return null;
+        }
+        $enforcedAt = self::lastEnforcedAt((int) $user->id);
+        return $enforcedAt === null ? null : self::deleteAt($enforcedAt);
+    }
+
+    private static function lastEnforcedAt(int $userId): ?int
     {
         $at = PaymentVerification::whereNotNull('enforce_snapshot')
             ->where('user_id', $userId)

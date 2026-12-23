@@ -10,6 +10,7 @@ use App\Http\Resources\TicketResource;
 use App\Models\Ticket;
 use App\Models\TicketMessage;
 use App\Models\User;
+use App\Services\Ban\BanAppealService;
 use App\Services\Commission\WithdrawalConfig;
 use App\Services\CommissionWithdrawalService;
 use App\Services\TicketAttachmentService;
@@ -96,6 +97,9 @@ class TicketController extends Controller
             ->first();
         if (!$ticket) {
             return $this->fail([400, __('Ticket does not exist')]);
+        }
+        if ($request->user()->banned) {
+            BanAppealService::assertCanReply($request->user(), $ticket);
         }
         if ($ticket->status) {
             return $this->fail([400, __('The ticket is closed and cannot be replied')]);

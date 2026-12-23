@@ -6,6 +6,7 @@ use App\Http\Controllers\V2\Admin\AccessLogController;
 use App\Http\Controllers\V2\Admin\AccessStatController;
 use App\Http\Controllers\V2\Admin\NodeTrafficController;
 use App\Http\Controllers\V2\Admin\AuthController;
+use App\Http\Controllers\V2\Admin\BanController;
 use App\Http\Controllers\V2\Admin\ConfigController;
 use App\Http\Controllers\V2\Admin\SecurityController;
 use App\Http\Controllers\V2\Admin\NotificationController;
@@ -174,6 +175,18 @@ class AdminRoute
                 // 访问会抛 BadMethodCallException → 500 + 栈泄露。直接删掉死路由。
                 // admin 端修改邀请人的能力已经合并进 /user/update（接收 invite_user_email 字段）。
                 $router->post('/destroy', [UserController::class, 'destroy']);
+            });
+
+            // 封禁记录与申诉：封禁在 user/ban，这里看记录、解封、驳回申诉、改设置
+            $router->group([
+                'prefix' => 'ban'
+            ], function ($router) {
+                $router->any('/fetch', [BanController::class, 'fetch']);
+                $router->get('/overview', [BanController::class, 'overview']);
+                $router->any('/detail', [BanController::class, 'detail']);
+                $router->post('/lift', [BanController::class, 'lift']);
+                $router->post('/reject', [BanController::class, 'reject']);
+                $router->post('/config/save', [BanController::class, 'saveConfig']);
             });
 
             // Mcp：客户 AI 助手的调用记录、AI 建的单、客户连着的 AI 软件（可替客户断开）

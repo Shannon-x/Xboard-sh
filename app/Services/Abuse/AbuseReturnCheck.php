@@ -3,6 +3,7 @@
 namespace App\Services\Abuse;
 
 use App\Models\AbuseAlert;
+use App\Models\UserBan;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 
@@ -68,7 +69,8 @@ final class AbuseReturnCheck
     }
 
     /**
-     * 最近被封、没有注销的账号，和它大致什么时候停用的。库里没有封号时间：最后在线时间最接近，没有就用最后修改时间。
+     * 最近被封、没有注销的账号，和它大致什么时候停用的：封禁记录里的时间；早期封禁没有时间，用最后修改时间代替。
+     * 封之前就不在线了的，按最后在线时间算。
      *
      * @return array<int,array{ended:int}>
      */
@@ -80,9 +82,11 @@ final class AbuseReturnCheck
             ->where('banned', 1)->where('is_admin', 0)->whereNull('account_deleted_at')
             ->where('updated_at', '>=', $since)
             ->get(['id', 'last_online_at', 'updated_at']);
+        $bannedAt = UserBan::query()->active()->whereNotNull('banned_at')->whereIn('user_id', $rows->pluck('id'))->pluck('banned_at', 'user_id');
         foreach ($rows as $row) {
+            $stopped = (int) ($bannedAt[$row->id] ?? $row->updated_at);
             $online = $row->last_online_at === null ? 0 : Carbon::parse($row->last_online_at, config('app.timezone'))->getTimestamp();
-            $ended = $online > 0 ? min($online, (int) $row->updated_at) : (int) $row->updated_at;
+            $ended = $online > 0 ? min($online, $stopped) : $stopped;
             if ($ended >= $since) {
                 $out[(int) $row->id] = ['ended' => $ended];
             }

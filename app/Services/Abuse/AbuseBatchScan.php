@@ -15,15 +15,21 @@ namespace App\Services\Abuse;
  * 归纳结果（每个用户一个数组）：
  *   conns        连接数
  *   targets      "host:port" => 连接数
- *   sens         在敏感端口上连通过的 IP => true
+ *   sens         在敏感端口上连通过的 IP => true（不算代码托管这类 abuse_scan_ignore 里的目标，下一行同）
  *   sensTargets  敏感端口的 "host:port" => 连接数
  *   sensPorts    敏感端口 => 连接数
  *   silent       连上却没有任何返回的 "ip:port" => true（只算 1024 以下和敏感端口，高位端口算 P2P）
- *   ports        ip => [port => true]，看有没有在同一 IP 上连通一大片端口
+ *   ports        ip => [port => true]，只算 TCP，看有没有在同一 IP 上连通一大片端口。UDP 不算：客户在我们的代理里面
+ *                再连一层 HY2（包括我们自己的节点），端口跳跃会在同一个 IP 上用几百个 UDP 端口；打洞直连也是这样
  *   mail         发信端口的连接数
  *   mailHosts    邮件服务器 => true
  *   peers        直连过高位端口的 IP => true
- *   trackers     连 tracker 的次数
+ *   trackers     连 tracker 端口的次数
+ *   trackerNames 名字里带 tracker 的域名（去掉广告、统计类的）=> 连接数。不同的够多才算 BT，见 AbuseFeatures
+ *   trackerTargets 上面两样的目标 => 连接数，给证据用
+ *   callbacks    连漏洞回连域名的次数
+ *   callbackTargets 名单里的回连域名 => 次数（扫描器每次用随机子域名，这里并到名单里的那一条）
+ *   sites        连过的不同域名 => true
  *   sources      客户端 IP => 连接数
  *   prefixes     客户端网段 => true（IPv4 取 /24，IPv6 取 /48）
  *   watch        访问名单网站的次数（长连接的中途上报也算：连接还开着就是还在访问）
@@ -59,6 +65,9 @@ final class AbuseBatchScan
         private readonly array $mailPorts,
         private readonly array $trackerPorts,
         private readonly array $watch = ['domains' => [], 'keywords' => [], 'ips' => []],
+        private readonly ?AbuseHostList $callbackHosts = null,
+        private readonly ?AbuseHostList $trackerIgnore = null,
+        private readonly ?AbuseHostList $scanIgnore = null,
     ) {
         $this->watching = $watch['domains'] !== [] || $watch['keywords'] !== [] || $watch['ips'] !== [];
     }
@@ -67,7 +76,15 @@ final class AbuseBatchScan
     {
         // 规则关着或阈值填了 0 时不比对名单，省下每行一次查找
         $watch = $config->minThreshold('watch_hits') > 0 ? $config->watch : ['domains' => [], 'keywords' => [], 'ips' => []];
-        return new self($config->sensitivePorts, $config->mailPorts, $config->trackerPorts, $watch);
+        return new self(
+            $config->sensitivePorts,
+            $config->mailPorts,
+            $config->trackerPorts,
+            $watch,
+            $config->minThreshold('scan_callbacks') > 0 ? $config->callbackHosts : null,
+            $config->trackerIgnore,
+            $config->scanIgnore,
+        );
     }
 
     /** 目标在不在名单里：域名连同子域名、关键字、IP 原样 */
@@ -158,7 +175,9 @@ final class AbuseBatchScan
             $sensitive = isset($this->sensitivePorts[$port]);
             if ($sensitive) {
                 $u['sensPorts'][$port] = ($u['sensPorts'][$port] ?? 0) + 1;
-                if (isset($u['sensTargets'][$target]) || count($u['sensTargets']) < self::SET_CAP) {
+                if ($this->scanIgnore?->has($host)) {
+                    $sensitive = false;
+                } elseif (isset($u['sensTargets'][$target]) || count($u['sensTargets']) < self::SET_CAP) {
                     $u['sensTargets'][$target] = ($u['sensTargets'][$target] ?? 0) + 1;
                 }
             }
@@ -170,11 +189,22 @@ final class AbuseBatchScan
                 }
             }
             $literal = self::isIp($host);
-            if (isset($this->trackerPorts[$port])
-                || (!$literal && (str_contains($host, 'tracker') || str_contains($host, 'torrent')))) {
+            if (isset($this->trackerPorts[$port])) {
                 $u['trackers']++;
+                $u['trackerTargets'][$target] = ($u['trackerTargets'][$target] ?? 0) + 1;
+            } elseif (!$literal && str_contains($host, 'tracker') && !$this->trackerIgnore?->has($host)) {
+                $u['trackerNames'][$host] = ($u['trackerNames'][$host] ?? 0) + 1;
+                $u['trackerTargets'][$target] = ($u['trackerTargets'][$target] ?? 0) + 1;
             }
             if (!$literal) {
+                if (count($u['sites']) < self::SET_CAP) {
+                    $u['sites'][$host] = true;
+                }
+                $callback = $this->callbackHosts?->match($host);
+                if ($callback !== null) {
+                    $u['callbacks']++;
+                    $u['callbackTargets'][$callback] = ($u['callbackTargets'][$callback] ?? 0) + 1;
+                }
                 unset($u);
                 continue;
             }
@@ -182,7 +212,7 @@ final class AbuseBatchScan
             if ($sensitive && count($u['sens']) < self::SET_CAP) {
                 $u['sens'][$host] = true;
             }
-            if (isset($u['ports'][$host]) || count($u['ports']) < self::PORT_HOSTS_CAP) {
+            if ($cols[3] === 'tcp' && (isset($u['ports'][$host]) || count($u['ports']) < self::PORT_HOSTS_CAP)) {
                 $u['ports'][$host][$port] = true;
             }
             if ($port >= 1024 && !$sensitive && !$mail) {
@@ -202,7 +232,8 @@ final class AbuseBatchScan
         return [
             'conns' => 0, 'targets' => [], 'sens' => [], 'sensTargets' => [], 'sensPorts' => [], 'silent' => [],
             'ports' => [], 'mail' => 0, 'mailHosts' => [], 'peers' => [], 'trackers' => 0, 'sources' => [], 'prefixes' => [],
-            'watch' => 0, 'watchTargets' => [],
+            'watch' => 0, 'watchTargets' => [], 'trackerNames' => [], 'trackerTargets' => [], 'callbacks' => 0, 'callbackTargets' => [],
+            'sites' => [],
         ];
     }
 

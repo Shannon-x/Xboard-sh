@@ -19,6 +19,7 @@ use App\Models\User;
  *   h:{hour}:t:{metric}:{uid}  按目标的连接数（hash）；名单网站也用它记访问了哪几个
  *   h:{hour}:e:{uid}           证据（hash：node:…、port:…、tg:…、src:… => 次数）
  *   d:{dt}:src:{uid % 1024}    这一天各用户出现过的来源网段（hash：用户 ID => 网段摘要）
+ *   d:{dt}:ip:{uid % 1024}     这一天各用户出现过的来源 IP（写法同上，IPv6 取 /64），给「封号后换号」用
  *   p:{dt}:{metric}            当天每个用户在这条判定上的峰值（hash），给试算用
  */
 final class AbuseFeatures
@@ -27,13 +28,17 @@ final class AbuseFeatures
     private const HOUR_TTL = 3 * 3600;
     private const DAY_TTL = 2 * 86400;
     private const PEAK_TTL = 8 * 86400;
+    /** 来源 IP 要留得久一点：封号时往回找这个人用过哪些（见 AbuseReturnCheck） */
+    private const IP_TTL = 9 * 86400;
     private const SEEN_TTL = 86400;
     /** 一个批次里每种证据带几条 */
     private const EVIDENCE = 5;
     /** 一个批次里每条「按目标计数」的判定最多记几个目标 */
     private const TARGETS = 20;
+    /** 一个批次里「轮流连很多台机器」最多记几个目标 */
+    private const SPREAD_CAP = 200;
     /** 来源网段按用户 ID 分到多少个 hash 里，每个 hash 里的用户少，Redis 能用紧凑编码 */
-    private const SOURCE_BUCKETS = 1024;
+    public const SOURCE_BUCKETS = 1024;
     /** 一个用户一天最多记多少个来源网段，远高于任何合理的阈值 */
     private const SOURCE_CAP = 250;
 
@@ -43,6 +48,7 @@ final class AbuseFeatures
         'scan_silent' => 'silent',
         'spam_servers' => 'mailHosts',
         'p2p_peers' => 'peers',
+        'scan_sites' => 'sites',
     ];
     /** 计数类判定 => 归纳结果里的键 */
     private const COUNTERS = [
@@ -50,15 +56,18 @@ final class AbuseFeatures
         'p2p_trackers' => 'trackers',
         'flood_conns' => 'conns',
         'watch_hits' => 'watch',
+        'scan_callbacks' => 'callbacks',
     ];
     /** 按目标计数的判定 => 归纳结果里的键 */
     private const TARGET_COUNTS = [
         'flood_target' => 'targets',
+        'flood_common' => 'targets',
         'scan_brute' => 'sensTargets',
     ];
     /** 计数类判定里，证据要列出它自己的目标的（而不是这个用户连得最多的目标）=> 归纳结果里的键 */
     private const COUNTER_TARGETS = [
         'watch_hits' => 'watchTargets',
+        'scan_callbacks' => 'callbackTargets',
     ];
 
     /** @var array<string,array<string,array<int,int>>> dt => 判定 => 用户 => 峰值，run 结束时写回 */
@@ -111,6 +120,17 @@ final class AbuseFeatures
                     }
                 }
             }
+            // 名字里带 tracker 的域名先另外记着，一小时下来不同的够多才算进 p2p_trackers（见 evaluateHour）
+            if (!$off('p2p_trackers') && $s['trackerTargets'] !== [] && $s['trackers'] + array_sum($s['trackerNames']) >= $this->floor('p2p_trackers')) {
+                $this->state->hashIncrement("h:{$hour}:t:p2p_trackers:{$uid}", self::top($s['trackerTargets']), self::HOUR_TTL);
+                $this->state->hashIncrement("h:{$hour}:t:p2p_names:{$uid}", self::top($s['trackerNames']), self::HOUR_TTL);
+                $candidate = true;
+            }
+            // 轮流连很多台机器的敏感端口：每台都不多，所以按总数看值不值得记
+            if (!$off('scan_spread') && array_sum($s['sensTargets']) >= $this->floor('scan_spread')) {
+                $this->state->hashIncrement("h:{$hour}:t:scan_spread:{$uid}", array_slice($s['sensTargets'], 0, self::SPREAD_CAP, true), self::HOUR_TTL);
+                $candidate = true;
+            }
             // 对同一 IP 逐个试端口：看的是一个批次（约五分钟）里的数，不跨批次累计，记最大的一次
             $ports = 0;
             foreach ($s['ports'] as $tried) {
@@ -139,6 +159,10 @@ final class AbuseFeatures
                 }
                 $floor = $this->floor($metric);
                 $busy = array_filter($s[$key], static fn(int $n) => $n >= $floor);
+                // 同一个目标只归一条：常用大站用 flood_common 的阈值，其余用 flood_target 的
+                if ($key === 'targets' && $busy !== []) {
+                    $busy = array_filter($busy, fn($target) => $this->isCommon((string) $target) === ($metric === 'flood_common'), ARRAY_FILTER_USE_KEY);
+                }
                 if ($busy !== []) {
                     arsort($busy);
                     $this->state->hashIncrement(
@@ -157,10 +181,72 @@ final class AbuseFeatures
         if ($shareThreshold > 0 && !isset($skip[AbuseRule::SHARE])) {
             array_push($hits, ...$this->absorbSources($dt, $dayAt, $node, $users, $shareThreshold));
         }
+        if ($this->config->threshold('banned_source') > 0) {
+            $this->recordIps($dt, $users);
+        }
         if ($candidates !== []) {
             $this->state->hashSet("h:{$hour}:c", $candidates, self::HOUR_TTL);
         }
         return $hits;
+    }
+
+    private function isCommon(string $target): bool
+    {
+        return $this->config->commonHosts->has(preg_replace('/:\d+$/', '', $target));
+    }
+
+    /**
+     * @param array<string,int> $counts
+     * @return array<string,int>
+     */
+    private static function top(array $counts): array
+    {
+        arsort($counts);
+        return array_slice($counts, 0, self::TARGETS, true);
+    }
+
+    /**
+     * 记下每个用户这一天用过的来源 IP（只存 4 字节摘要，还原不出地址）。存法和来源网段一样：先读后写，没有新 IP 的不写。
+     *
+     * @param array<int,array<string,mixed>> $users
+     */
+    private function recordIps(string $dt, array $users): void
+    {
+        $wanted = [];
+        foreach ($users as $uid => $s) {
+            if ($s['sources'] !== []) {
+                $wanted["d:{$dt}:ip:" . ($uid % self::SOURCE_BUCKETS)][] = $uid;
+            }
+        }
+        $stored = $this->state->hashGetMany($wanted);
+        $changed = [];
+        foreach ($wanted as $key => $uids) {
+            foreach ($uids as $uid) {
+                $packed = $stored[$key][(string) $uid] ?? '';
+                $known = $packed === '' ? [] : array_fill_keys(str_split($packed, 4), true);
+                $before = count($known);
+                foreach ($users[$uid]['sources'] as $ip => $ignored) {
+                    if (count($known) >= self::SOURCE_CAP) {
+                        break;
+                    }
+                    $known[self::ipDigest((string) $ip)] = true;
+                }
+                if (count($known) > $before) {
+                    $changed[$key][$uid] = implode('', array_keys($known));
+                }
+            }
+        }
+        $this->state->hashSetMany($changed, self::IP_TTL);
+    }
+
+    /** 来源 IP 的 4 字节摘要。IPv6 取 /64：同一台设备的后 64 位会不停地换 */
+    public static function ipDigest(string $ip): string
+    {
+        $packed = @inet_pton($ip);
+        if ($packed !== false && strlen($packed) === 16) {
+            $ip = inet_ntop(substr($packed, 0, 8) . str_repeat("\0", 8)) . '/64';
+        }
+        return pack('N', crc32($ip));
     }
 
     /**
@@ -272,6 +358,21 @@ final class AbuseFeatures
                     arsort($targets);
                     $busiest[$metric] = array_slice($targets, 0, self::EVIDENCE, true);
                 }
+            }
+
+            // BT：连 tracker 端口的都算；只是域名里带 tracker 的，要有好几个不同的才算，免得把网页上的统计脚本当成 BT
+            $trackers = array_map('intval', $this->state->hashAll("h:{$hour}:t:p2p_trackers:{$uid}"));
+            if ($trackers !== []) {
+                $names = array_map('intval', $this->state->hashAll("h:{$hour}:t:p2p_names:{$uid}"));
+                if (count($names) >= AbuseRule::TRACKER_NAMES) {
+                    $values['p2p_trackers'] = ($values['p2p_trackers'] ?? 0) + array_sum($names);
+                }
+                $busiest['p2p_trackers'] = array_slice(self::top($trackers), 0, self::EVIDENCE, true);
+            }
+            $spread = array_map('intval', $this->state->hashAll("h:{$hour}:t:scan_spread:{$uid}"));
+            if (count($spread) >= AbuseRule::SPREAD_TARGETS) {
+                $values['scan_spread'] = array_sum($spread);
+                $busiest['scan_spread'] = array_slice(self::top($spread), 0, self::EVIDENCE, true);
             }
 
             $evidence = null;

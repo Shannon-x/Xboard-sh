@@ -37,6 +37,25 @@ final class AbuseConfig
         'abuse_tracker_ports' => '6881-6889,6969',
         // 名单网站：一行一个。带点的按域名及其子域名匹配，不带点的按关键字匹配，IP 按原样匹配
         'abuse_watch_domains' => '',
+        // 漏洞扫描工具用来收「目标中招了」回信的公共域名（interactsh、Burp Collaborator、DNSLog……）。正常上网不会连
+        'abuse_callback_domains' => "oast.pro\noast.live\noast.site\noast.online\noast.fun\noast.me\ninteract.sh\noastify.com\nburpcollaborator.net\n"
+            . "dnslog.cn\ndnslog.pw\ndnslog.link\nceye.io\nrequestrepo.com\neyes.sh\nbxss.me",
+        // 常用大站：开着网页、客户端测速、收信就能有几千条连接，用 abuse_flood_common 的高阈值，不用 abuse_flood_target
+        'abuse_common_sites' => "google.com\ngstatic.com\ngoogleapis.com\ngmail.com\nyoutube.com\ngoogleusercontent.com\nchatgpt.com\nopenai.com\n"
+            . "anthropic.com\nclaude.ai\ncursor.sh\nfacebook.com\ninstagram.com\napple.com\nicloud.com\nmicrosoft.com\nonedrive.com\noffice.com\n"
+            . "cp.cloudflare.com\ncloudflare-dns.com\ntailscale.com\nsteamcontent.com\nhuggingface.co\nhf.co\ntelegram.org\nt.me\n"
+            . "ipwho.is\nipapi.co\napi.ipapi.is\napi.ip.sb\n"
+            . "1.1.1.1\n1.0.0.1\n8.8.8.8\n8.8.4.4\n9.9.9.9\n223.5.5.5\n223.6.6.6\n119.29.29.29",
+        // 名字里带 tracker、其实是广告和统计的网站
+        'abuse_tracker_ignore' => "tokentracker.cc\ntracker.gg\ntrackercdn.com\ncstracker.gg\nhsdecktracker.net\nadeventtracker\nevent-tracker\n"
+            . "tracker-api\nspider-tracker\npixel-tracker\nsamplicio.us\nmetricool.com\nmaticooads.com\niionads.com\n"
+            . "ortb\nrtb-\nadsyield\nads-\nadxad\nadtracker\nssp.\nvr-tb.com\ngithubcopilot.com\nindexww.com",
+        // 扫描类规则不看的目标：拉代码走的就是 SSH。140.82.112.0/20 等是 GitHub 公布的网段
+        'abuse_scan_ignore' => "github.com\ngitlab.com\nbitbucket.org\ngitee.com\nssh.dev.azure.com\nvs-ssh.visualstudio.com\n"
+            . "140.82.112.0/20\n192.30.252.0/22\n185.199.108.0/22\n143.55.64.0/20",
+        // 封号后换号：封号之后多少天内注册的账号还拿来比；一个来源 IP 上的账号超过几个就当成大内网或公司出口，不比
+        'abuse_return_days' => 30,
+        'abuse_return_shared' => 5,
     ];
 
     /** 存成数组的两项 */
@@ -76,6 +95,12 @@ final class AbuseConfig
         public readonly array $planThresholds,
         public readonly array $nodeExempt,
         public readonly array $watch,
+        public readonly AbuseHostList $callbackHosts,
+        public readonly AbuseHostList $commonHosts,
+        public readonly AbuseHostList $trackerIgnore,
+        public readonly AbuseHostList $scanIgnore,
+        public readonly int $returnDays,
+        public readonly int $returnShared,
         private readonly array $raw,
     ) {
     }
@@ -178,6 +203,12 @@ final class AbuseConfig
             planThresholds: $planThresholds,
             nodeExempt: $nodeExempt,
             watch: $watch,
+            callbackHosts: AbuseHostList::parse($raw['abuse_callback_domains']),
+            commonHosts: AbuseHostList::parse($raw['abuse_common_sites']),
+            trackerIgnore: AbuseHostList::parse($raw['abuse_tracker_ignore']),
+            scanIgnore: AbuseHostList::parse($raw['abuse_scan_ignore']),
+            returnDays: max(1, min(90, $raw['abuse_return_days'])),
+            returnShared: max(1, min(100, $raw['abuse_return_shared'])),
             raw: $raw,
         );
     }
@@ -240,7 +271,7 @@ final class AbuseConfig
     {
         foreach (AbuseRule::METRICS as $metric => $meta) {
             // 多账号同源、挂机读的是访问分析的汇总表，不用再扫一遍批次
-            if ($this->minThreshold($metric) > 0 && ($meta[1] === 'hour' || $metric === 'share_daily')) {
+            if ($this->minThreshold($metric) > 0 && ($meta[1] === 'hour' || in_array($metric, ['share_daily', 'banned_source'], true))) {
                 return true;
             }
         }

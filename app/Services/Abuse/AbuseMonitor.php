@@ -16,7 +16,8 @@ use Illuminate\Support\Facades\Log;
  *   2. 对照阈值判定这一轮碰过的小时，以及当前和上一个小时；
  *   3. 看同时在线的来源网段（AbuseOnlineCheck）和今天的流量（AbuseTrafficCheck），这两项不依赖访问记录；
  *   4. 从访问分析的按天汇总里看多账号同源和挂机（AbuseRollupCheck）；
- *   5. 命中的写成预警，新预警推 Telegram。
+ *   5. 看有没有被封的人换号回来（AbuseReturnCheck）；
+ *   6. 命中的写成预警，新预警推 Telegram。
  *
  * 只预警，不封禁、不限速。访问记录没开或存储没配时第 1、2 步跳过，其余照常。
  * 节点和上报接口都不碰：批次已经在 S3 里，这里只是多读一遍。
@@ -79,6 +80,11 @@ final class AbuseMonitor
         } catch (\Throwable $e) {
             // 访问分析的汇总表读不到（比如还没迁移）时，其余几项照常
             Log::warning('abuse check: access stat rollup unavailable: ' . $e->getMessage());
+        }
+        try {
+            array_push($hits, ...(new AbuseReturnCheck($this->state, $config, $features))->run($now, $dryRun));
+        } catch (\Throwable $e) {
+            Log::warning('abuse check: returning banned users unavailable: ' . $e->getMessage());
         }
         $features->savePeaks();
 

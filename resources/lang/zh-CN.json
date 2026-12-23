@@ -251,5 +251,16 @@
     "Group name is required": "分组名不能为空",
     "Group name can be up to :count characters": "分组名最多 :count 个字",
     "Group name cannot contain , = / \\ \" ' ` [ ] { } |": "分组名里不能有 , = / \\ \" ' ` [ ] { } | 这些符号",
-    "\":name\" is reserved by clients, pick another group name": "「:name」是客户端自带的名字，换一个分组名吧"
+    "\":name\" is reserved by clients, pick another group name": "「:name」是客户端自带的名字，换一个分组名吧",
+    "Google login is not enabled": "Google 登录未开启",
+    "Google login is not configured": "Google 登录还没有配置好",
+    "Google authorization failed": "Google 授权失败，请重试",
+    "Google account email is not verified": "这个 Google 账号的邮箱还没有验证",
+    "Login failed": "登录失败，请重试",
+    "Invalid request": "请求无效，请重试",
+    "Invalid captcha type": "人机验证配置有误，请联系客服",
+    "User not found": "该用户不存在",
+    "Server Error": "服务器错误",
+    "Your account is scheduled for deletion. Log in and cancel the request to keep using it.": "账号已申请注销，正在冷静期内。登录后撤回申请即可继续使用",
+    "长期有效": "长期有效"
 }

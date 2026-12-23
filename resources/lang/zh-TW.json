@@ -251,5 +251,16 @@
     "Group name is required": "分組名不能為空",
     "Group name can be up to :count characters": "分組名最多 :count 個字",
     "Group name cannot contain , = / \\ \" ' ` [ ] { } |": "分組名裡不能有 , = / \\ \" ' ` [ ] { } | 這些符號",
-    "\":name\" is reserved by clients, pick another group name": "「:name」是客戶端自帶的名字，換一個分組名吧"
+    "\":name\" is reserved by clients, pick another group name": "「:name」是客戶端自帶的名字，換一個分組名吧",
+    "Google login is not enabled": "Google 登入未開啟",
+    "Google login is not configured": "Google 登入尚未設定完成",
+    "Google authorization failed": "Google 授權失敗，請重試",
+    "Google account email is not verified": "這個 Google 賬號的郵箱還沒有驗證",
+    "Login failed": "登入失敗，請重試",
+    "Invalid request": "請求無效，請重試",
+    "Invalid captcha type": "人機驗證配置有誤，請聯繫客服",
+    "User not found": "該用戶不存在",
+    "Server Error": "伺服器錯誤",
+    "Your account is scheduled for deletion. Log in and cancel the request to keep using it.": "賬號已申請註銷，正在冷靜期內。登入後撤回申請即可繼續使用",
+    "长期有效": "長期有效"
 }

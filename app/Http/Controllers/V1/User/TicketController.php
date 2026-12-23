@@ -153,7 +153,7 @@ class TicketController extends Controller
         // 老前端的提现入口，与 /withdraw/apply 同一道邮箱软验证闸门
         EmailVerification::assertAllowed(User::findOrFail($request->user()->id));
         if ((int) admin_setting('withdraw_close_enable', 0)) {
-            return $this->fail([400, 'Unsupported withdraw']);
+            return $this->fail([400, __('Unsupported withdrawal')]);
         }
         if (
             !in_array(

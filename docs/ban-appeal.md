@@ -65,7 +65,7 @@
 
 后台：
 
-- `POST /user/ban`：除原来的 `scope`、`user_ids`、`filter` 外，可带 `reason_code`、`reason`（给用户看）、`note`（内部）、`notify`、`allow_appeal`、`update_existing`；都不带就按默认发通知、允许申诉。操作人自己会被跳过
+- `POST /user/ban`：除原来的 `scope`、`user_ids`、`filter` 外，可带 `reason_code`、`reason`（给用户看）、`note`（内部）、`notify`、`allow_appeal`、`update_existing`；都不带就按默认发通知、允许申诉。操作人自己会被跳过。没选人、没筛选条件时必须写明 `scope=all` 才会封全部，否则返回 422
 - `POST /user/update`：`banned` 变了走同一条路，封禁内容用 `ban_` 前缀（`ban_reason_code` 等）
 - `/ban/fetch`（`status` = `active` / `appealing` / `lifted` / `all`）、`/ban/overview`、`/ban/detail?user_id=`、`/ban/lift`、`/ban/reject`、`/ban/config/save`
 

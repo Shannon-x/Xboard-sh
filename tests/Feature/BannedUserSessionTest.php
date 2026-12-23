@@ -54,6 +54,14 @@ class BannedUserSessionTest extends TestCase
         User::whereKey($user->id)->update(['banned' => 1]);
         app('auth')->forgetGuards();
 
+        // 允许申诉时旧 token 只剩封禁详情和申诉几条能用（见 UserBanTest），开工单、下单照样拦
+        foreach (['ticket/save' => ['subject' => 's', 'level' => 0, 'message' => 'm'], 'order/save' => []] as $path => $data) {
+            $this->withHeader('Authorization', $auth)->postJson('/api/v1/user/' . $path, $data)->assertStatus(423);
+            app('auth')->forgetGuards();
+        }
+
+        // 关掉申诉就是完全拦下
+        admin_setting(['ban_appeal_enable' => 0]);
         $this->withHeader('Authorization', $auth)->getJson('/api/v1/user/info')->assertStatus(403);
         app('auth')->forgetGuards();
         $this->withHeader('Authorization', $auth)->postJson('/api/v1/user/ticket/save', [

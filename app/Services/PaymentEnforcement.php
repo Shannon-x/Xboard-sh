@@ -6,9 +6,16 @@ use App\Models\BalanceLog;
 use App\Models\CommissionLog;
 use App\Models\Order;
 use App\Models\PaymentVerification;
+use App\Models\Plan;
 use App\Models\RechargeOrder;
 use App\Models\RefundRequest;
 use App\Models\User;
+use App\Models\UserBan;
+use App\Services\Ban\BanInput;
+use App\Services\Ban\BanNotifier;
+use App\Services\Ban\BanReason;
+use App\Services\Ban\BanService;
+use App\Services\Ban\BanSettings;
 use App\Support\AdminAlert;
 use App\Utils\Helper;
 use Illuminate\Support\Facades\DB;
@@ -22,6 +29,8 @@ use Laravel\Sanctum\PersonalAccessToken;
  * 管理员不常看 Telegram（2026-10-24）：所以确认异常就直接处置，不等人看；告警同时推给客服，
  * 并进每日邮件汇总（PaymentAlertDigest）。删号不在这里做：封号满 180 天后由 EnforcedUserPurge 自动删，
  * 不再等管理员确认（2026-11-28）；在那之前解封的不会删。
+ *
+ * 处置后给用户发封禁通知，用户可以登录申诉（App\Services\Ban，2026-12-24）。
  */
 final class PaymentEnforcement
 {
@@ -182,7 +191,61 @@ final class PaymentEnforcement
         $locked->remarks = trim(((string) $locked->remarks) . "\n" . $remark);
         $locked->save();
         PersonalAccessToken::where('tokenable_type', User::class)->where('tokenable_id', $locked->id)->delete();
+        // 封禁记录和给用户的通知（原因、怎么申诉、多久后删号）。通知等事务提交：那时核验行上的处置时间才写好
+        $ban = app(BanService::class)->record($locked, new BanInput(
+            source: UserBan::SOURCE_PAYMENT,
+            reasonCode: BanReason::PAYMENT,
+            note: $remark,
+        ));
+        if (BanSettings::fromSettings()->notify) {
+            DB::afterCommit(static fn () => BanNotifier::banned($ban));
+        }
         return $snapshot;
+    }
+
+    /**
+     * 自动处置收回的套餐，解封时可以照处置前的状态恢复。已经有套餐了（人工恢复过、重新买过）或原套餐已删就不能恢复。
+     *
+     * @return array{plan_id:int, plan_name:string, expired_at:?int, transfer_enable:int, enforced_at:int}|null
+     */
+    public static function restorablePlan(User $user): ?array
+    {
+        if ($user->plan_id !== null) {
+            return null;
+        }
+        // 同一个用户可能被处置过几次，后几次封的时候套餐已经收回了：取最近一次记着套餐的
+        $row = PaymentVerification::whereNotNull('enforce_snapshot')->where('user_id', $user->id)
+            ->orderByRaw('COALESCE(refunded_at, alerted_at, checked_at) DESC')->orderByDesc('id')->limit(20)->get()
+            ->first(static fn (PaymentVerification $v) => !empty(((array) $v->enforce_snapshot)['plan_id']));
+        if (!$row) {
+            return null;
+        }
+        $snapshot = (array) $row->enforce_snapshot;
+        $plan = Plan::find((int) $snapshot['plan_id']);
+        if (!$plan) {
+            return null;
+        }
+        return [
+            'plan_id' => (int) $plan->id,
+            'plan_name' => (string) $plan->name,
+            'expired_at' => isset($snapshot['expired_at']) ? (int) $snapshot['expired_at'] : null,
+            'transfer_enable' => (int) ($snapshot['transfer_enable'] ?? 0),
+            'enforced_at' => (int) ($row->refunded_at ?? $row->alerted_at ?? $row->checked_at),
+        ];
+    }
+
+    /** 把处置前的套餐写回用户（不保存，由调用方在锁内一起保存）。佣金不在这里退，仍按核验记录里的快照人工处理 */
+    public static function restorePlan(User $locked): bool
+    {
+        $plan = self::restorablePlan($locked);
+        if ($plan === null) {
+            return false;
+        }
+        $locked->plan_id = $plan['plan_id'];
+        $locked->expired_at = $plan['expired_at'];
+        $locked->transfer_enable = $plan['transfer_enable'];
+        $locked->group_id ??= Plan::whereKey($plan['plan_id'])->value('group_id');
+        return true;
     }
 
     /**
@@ -221,7 +284,7 @@ final class PaymentEnforcement
                 $isRecharge ? '；充值进去的余额 ¥' . self::yuan((int) $snapshot['balance']) . ' 未扣回' : ''
             );
             $lines[] = sprintf('封号满 %d 天（%s）后系统自动删号，不用手动删。', EnforcedUserPurge::DAYS, date('Y-m-d', EnforcedUserPurge::deleteAt(time())))
-                . '若属误判：在此之前解封并按上面的原值恢复套餐' . (isset($snapshot['commission']) ? '，佣金按核验记录里的快照退回' : '') . '，解封后不会被删。';
+                . '若属误判：在此之前到后台「封禁与申诉」解封，可一并恢复套餐' . (isset($snapshot['commission']) ? '，佣金按核验记录里的快照退回' : '') . '，解封后不会被删。';
         }
         AdminAlert::send(implode("\n", $lines), 'html', true);
     }

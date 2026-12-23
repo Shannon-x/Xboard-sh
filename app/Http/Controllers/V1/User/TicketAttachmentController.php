@@ -5,6 +5,7 @@ namespace App\Http\Controllers\V1\User;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\TicketAttachmentResource;
 use App\Models\Ticket;
+use App\Services\Ban\BanAppealService;
 use App\Services\TicketAttachmentService;
 use App\Services\TicketService;
 use Illuminate\Http\Request;
@@ -26,8 +27,12 @@ class TicketAttachmentController extends Controller
         // 与开工单同一道门槛：否则开不了工单的小号照样能往存储里塞文件（2026-10-23 有人借此批量传 PHP / HTML 探针）。
         // 已有未关闭工单的照常放行——那是在给自己的工单补截图，门槛在开单时已经过了
         $user = $request->user();
+        if ($user->banned && !BanAppealService::mayUpload($user)) {
+            return $this->fail([423, __('Your account has been suspended')], null, ['reason' => 'banned']);
+        }
         if (
-            (int) admin_setting('ticket_active_subscription_required', 0)
+            !$user->banned
+            && (int) admin_setting('ticket_active_subscription_required', 0)
             && !Ticket::where('user_id', $user->id)->where('status', Ticket::STATUS_OPENING)->exists()
             && !(new TicketService())->canOpenTicket($user)
         ) {

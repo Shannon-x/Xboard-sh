@@ -2,6 +2,7 @@
 
 namespace App\Services\Auth;
 
+use App\Services\Ban\BanAppealService;
 use App\Services\Mail\MailLane;
 use App\Jobs\SendEmailJob;
 use App\Models\User;
@@ -126,7 +127,7 @@ class MailLinkService
 
         $user = User::find($userId);
 
-        if (!$user || $user->banned) {
+        if (!$user || ($user->banned && !BanAppealService::mayEnter($user))) {
             return null;
         }
 

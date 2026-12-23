@@ -8,6 +8,8 @@ use App\Models\Order;
 use App\Models\Ticket;
 use App\Models\TicketMessage;
 use App\Models\User;
+use App\Services\Ban\BanAppealService;
+use App\Services\Ban\BanNotifier;
 use App\Services\TicketCategory\TicketCategories;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -219,7 +221,9 @@ class TicketService
     private function sendEmailNotify(Ticket $ticket, TicketMessage $ticketMessage)
     {
         $user = User::find($ticket->user_id);
-        $cacheKey = 'ticket_sendEmailNotify_' . $ticket->user_id;
+        // 封禁申诉：用户进不了工单页，邮件要指到申诉页，也不看他的通知偏好
+        $isAppeal = BanAppealService::isActiveAppeal($ticket);
+        $cacheKey = 'ticket_sendEmailNotify_' . ($isAppeal ? 'appeal_' : '') . $ticket->user_id;
         if (!Cache::get($cacheKey)) {
             Cache::put($cacheKey, 1, 1800);
             $content = (string) $ticketMessage->message;
@@ -227,6 +231,10 @@ class TicketService
             $attachmentCount = $ticketMessage->attachments()->count();
             if ($attachmentCount > 0) {
                 $content = trim($content . "\r\n[附件 x {$attachmentCount}]");
+            }
+            if ($isAppeal) {
+                BanNotifier::appealReplied($user, $ticket, $content);
+                return;
             }
             SendEmailJob::dispatch([
                 'email' => $user->email,

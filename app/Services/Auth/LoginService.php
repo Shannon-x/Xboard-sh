@@ -4,6 +4,7 @@ namespace App\Services\Auth;
 
 use App\Models\User;
 use App\Services\AuthService;
+use App\Services\Ban\BanAppealService;
 use App\Services\Plugin\HookManager;
 use App\Utils\CacheKey;
 use App\Utils\Helper;
@@ -80,8 +81,8 @@ class LoginService
             return [false, [400, __('Incorrect email or password')]];
         }
 
-        // 检查账户状态
-        if ($user->banned) {
+        // 被封禁的账号：开着申诉时可以登录，但只能看封禁详情和申诉（见中间件 User）
+        if ($user->banned && !BanAppealService::mayEnter($user)) {
             return [false, [400, __('Your account has been suspended')]];
         }
 
@@ -101,6 +102,10 @@ class LoginService
     /** 密码（与两步验证）都通过后的收尾：记录登录时间、触发登录后钩子 */
     public function finalize(User $user): User
     {
+        // 被封的账号登进来只为申诉，不算一次正常登录
+        if ($user->banned) {
+            return $user;
+        }
         $user->last_login_at = time();
         $user->save();
 

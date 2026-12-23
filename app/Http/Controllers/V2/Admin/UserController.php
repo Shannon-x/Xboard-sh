@@ -13,8 +13,10 @@ use App\Models\BalanceLog;
 use App\Models\Plan;
 use App\Models\User;
 use App\Services\BalanceLedger;
+use App\Services\Ban\BanInput;
+use App\Services\Ban\BanService;
+use App\Services\Ban\BanSettings;
 use App\Services\EmailVerification;
-use App\Services\AuthService;
 use App\Services\NodeSyncService;
 use App\Services\Plugin\HookManager;
 use App\Services\UserDeletionService;
@@ -26,9 +28,9 @@ use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
 
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
-use Laravel\Sanctum\PersonalAccessToken;
 
 class UserController extends Controller
 {
@@ -513,9 +515,12 @@ class UserController extends Controller
             unset($params['invite_user_id']);
         }
 
-        if (isset($params['banned']) && (int) $params['banned'] === 1) {
-            $authService = new AuthService($user);
-            $authService->removeAllSessions();
+        // 封禁状态变了的交给 BanService：吊销会话、记封禁记录、给用户发通知。没变的不动（否则编辑一个
+        // 封禁中的用户的备注，会把他正在写申诉的登录踢掉）
+        $banChange = isset($params['banned']) && (bool) $params['banned'] !== (bool) $user->banned ? (bool) $params['banned'] : null;
+        $banInput = $banChange === true ? BanInput::fromRequest($request, 'ban_') : null;
+        if ($banChange === true && (int) $user->id === (int) $request->user()->id) {
+            return $this->fail([400, '不能封禁自己的账号']);
         }
         if (isset($params['balance'])) {
             $params['balance'] = $params['balance'] * 100;
@@ -534,7 +539,12 @@ class UserController extends Controller
 
         $balanceBefore = (int) ($user->balance ?? 0);
         try {
-            $user->update($params);
+            $user->update(Arr::except($params, ['id', 'banned']));
+            if ($banInput) {
+                app(BanService::class)->ban([(int) $user->id], $banInput);
+            } elseif ($banChange === false) {
+                app(BanService::class)->lift($user, (int) $request->user()->id, notify: BanSettings::fromSettings()->notify);
+            }
             // 后台直接改余额也要进流水，带操作人；没动余额就不记
             if (array_key_exists('balance', $params)) {
                 $delta = (int) round((float) $params['balance']) - $balanceBefore;
@@ -860,23 +870,15 @@ class UserController extends Controller
             $builder->whereIn('id', $userIds);
         } // all: ignore filter/sort
 
+        // 原因、内部备注、发不发通知、允不允许申诉；老前端只传用户编号，按默认发通知、允许申诉
+        $input = BanInput::fromRequest($request);
         try {
-            $bannedIds = (clone $builder)->pluck('id');
-            $builder->update([
-                'banned' => 1
-            ]);
-            // 与单个封禁（update 里的 removeAllSessions）一致：吊销已签发的会话
-            foreach ($bannedIds->chunk(1000) as $chunk) {
-                PersonalAccessToken::where('tokenable_type', User::class)
-                    ->whereIn('tokenable_id', $chunk->all())
-                    ->delete();
-            }
+            $result = app(BanService::class)->ban($builder->pluck('id')->all(), $input, $request->boolean('update_existing'));
         } catch (\Exception $e) {
             Log::error($e);
             return $this->fail([500, '处理失败']);
         }
-        // Full refresh not implemented.
-        return $this->success(true);
+        return $this->success(array_map('count', $result));
     }
 
     // Delete user and related data.

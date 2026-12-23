@@ -81,6 +81,9 @@ final class UserDeletionService
         if (Schema::hasTable('v2_gift_card_usage')) {
             DB::table('v2_gift_card_usage')->where('user_id', $userId)->delete();
         }
+        if (Schema::hasTable('v2_user_ban')) {
+            DB::table('v2_user_ban')->where('user_id', $userId)->delete();
+        }
         if (Schema::hasTable('v2_traffic_reset_log')) {
             DB::table('v2_traffic_reset_log')->where('user_id', $userId)->delete();
         }

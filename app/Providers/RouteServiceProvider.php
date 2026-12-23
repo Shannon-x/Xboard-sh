@@ -187,6 +187,13 @@ class RouteServiceProvider extends ServiceProvider
             ];
         });
 
+        RateLimiter::for('ban-appeal', function (Request $request) use ($byUserOrIp) {
+            return [
+                Limit::perMinute(5)->by($byUserOrIp($request, 'ban_appeal')),
+                Limit::perMinute(20)->by('ban_appeal_ip:' . $request->ip()),
+            ];
+        });
+
         RateLimiter::for('refund-apply', function (Request $request) use ($byUserOrIp) {
             return [
                 // 收款码图片不对会被打回来重传，给 6 次

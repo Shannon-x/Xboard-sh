@@ -17,6 +17,8 @@ final class TicketCategories
     public const TYPE_FEEDBACK = 1;  // 建议与反馈：不需要「解决」，需要「答复 + 跟进状态」
 
     public const DEFAULT_CATEGORY = 'other';
+    /** 封禁申诉：在后台「封禁与申诉」里通过或驳回 */
+    public const APPEAL = 'appeal';
 
     /**
      * code => [type, 中文名, 用户能否自己选]
@@ -33,6 +35,8 @@ final class TicketCategories
         'experience' => [self::TYPE_FEEDBACK, '意见与体验', true],
         // 系统建单专用（佣金提现自动开的工单），用户不能手选
         'withdraw' => [self::TYPE_SUPPORT, '佣金提现', false],
+        // 被封禁的用户提交的申诉（App\Services\Ban\BanAppealService）
+        self::APPEAL => [self::TYPE_SUPPORT, '封禁申诉', false],
     ];
 
     /**

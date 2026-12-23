@@ -3,6 +3,7 @@
 namespace App\Services\Auth;
 
 use App\Models\User;
+use App\Services\Ban\BanAppealService;
 use App\Services\Plugin\HookManager;
 use App\Services\EmailVerification;
 use App\Services\UserService;
@@ -197,7 +198,10 @@ class GoogleLoginService
 
         if ($user) {
             if ($user->banned) {
-                return [false, [400, __('Your account has been suspended')]];
+                // 开着申诉时可以登录，只能看封禁详情和申诉（同 LoginService）
+                return BanAppealService::mayEnter($user)
+                    ? [true, $user]
+                    : [false, [400, __('Your account has been suspended')]];
             }
 
             $user->last_login_at = time();

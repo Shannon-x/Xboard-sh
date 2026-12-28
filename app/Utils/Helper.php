@@ -388,12 +388,12 @@ class Helper
 
         if (str_starts_with($config, '-----BEGIN')) {
             if (preg_match('/-----BEGIN ECH CONFIGS-----\s*(.*?)\s*-----END ECH CONFIGS-----/s', $config, $matches)) {
-                return preg_replace('/\s+/', '', $matches[1]);
+                return self::toEchConfigList($matches[1]);
             }
             return null;
         }
 
-        return preg_replace('/\s+/', '', $config);
+        return self::toEchConfigList($config);
     }
 
     /**
@@ -413,12 +413,75 @@ class Helper
 
         if (str_starts_with($config, '-----BEGIN')) {
             if (preg_match('/-----BEGIN ECH CONFIGS-----\s*(.*?)\s*-----END ECH CONFIGS-----/s', $config, $matches)) {
-                return preg_replace('/\s+/', '', $matches[1]);
+                return self::toEchConfigList($matches[1]);
             }
             return null;
         }
 
-        return preg_replace('/\s+/', '', $config);
+        return self::toEchConfigList($config);
+    }
+
+    /**
+     * 把 base64 的 ECH 配置补成客户端要的 ECHConfigList。
+     *
+     * 面板以前生成的是单个 ECHConfig，缺最前面两个字节的总长度，Xray、mihomo、sing-box 都会拒绝。
+     * 库里存着的旧值在下发时补上；已经是列表的、认不出来的都原样返回。
+     */
+    public static function toEchConfigList(string $config): string
+    {
+        $config = preg_replace('/\s+/', '', $config);
+        $raw = base64_decode($config, true);
+        // 单个 ECHConfig：版本 0xfe0d，后面两个字节是余下的长度
+        if ($raw === false || strlen($raw) < 4 || unpack('nversion/nlength', $raw) !== [
+            'version' => 0xfe0d,
+            'length' => strlen($raw) - 4,
+        ]) {
+            return $config;
+        }
+        return base64_encode(pack('n', strlen($raw)) . $raw);
+    }
+
+    /**
+     * sing-box 只认 PEM 形式的 ECHConfigList。没有可用的配置（含 cloudflare）时为 null。
+     */
+    public static function toSingBoxEchConfig(?string $config): ?array
+    {
+        $list = (string) self::toMihomoEchConfig($config);
+        $raw = base64_decode($list, true);
+        // 写错的配置会让 sing-box 整份配置起不来，宁可不给
+        if ($raw === false || strlen($raw) < 4 || unpack('n', $raw)[1] !== strlen($raw) - 2) {
+            return null;
+        }
+        return [
+            '-----BEGIN ECH CONFIGS-----',
+            ...str_split($list, 64),
+            '-----END ECH CONFIGS-----',
+        ];
+    }
+
+    /**
+     * Shadowsocks 插件的统一名字。
+     *
+     * simple-obfs 有三种写法：后台表单存的是 simple-obfs，早期存的是 obfs，客户端配置里是 obfs-local。
+     * 订阅生成器都按 obfs 判断。没选插件时为 null。
+     */
+    public static function shadowsocksPlugin($protocolSettings): ?string
+    {
+        $plugin = self::trimToNull(data_get($protocolSettings, 'plugin'));
+        return match ($plugin) {
+            'simple-obfs', 'obfs-local' => 'obfs',
+            'None' => null,
+            default => $plugin,
+        };
+    }
+
+    /**
+     * SIP003 客户端（sing-box、v2rayN、小火箭）里插件的名字：simple-obfs 的客户端叫 obfs-local。
+     */
+    public static function shadowsocksSip003Plugin($protocolSettings): ?string
+    {
+        $plugin = self::shadowsocksPlugin($protocolSettings);
+        return $plugin === 'obfs' ? 'obfs-local' : $plugin;
     }
 
     /**
@@ -435,7 +498,8 @@ class Helper
 
     /**
      * Generate ECH (Encrypted Client Hello) key pair for sing-box / Xray.
-     * Produces ech_key (MarshalECHKeys format, for server inbound)
+     * Produces ech_key (the private key, then its ECHConfig, each with a 2-byte length in front:
+     * what `xray tls ech` and `sing-box generate ech-keypair` write, for server inbound)
      * and ech_config (ECHConfigList, for client outbound).
      *
      * @param string $outerSni The cover/front domain for the outer ClientHello SNI.
@@ -462,13 +526,11 @@ class Helper
         $echConfig = pack('n', 0xfe0d) . pack('n', strlen($configData)) . $configData;
 
         // ECHConfigList for client
-        $echConfigList = $echConfig;
+        $echConfigList = pack('n', strlen($echConfig)) . $echConfig;
 
-        // MarshalECHKeys for server
-        $echKeys = pack('n', strlen($echConfig)) . $echConfig;
-        $echKeys .= pack('n', 1);                        // num_keys = 1
-        $echKeys .= pack('C', $configId);                // config_id
-        $echKeys .= pack('n', 32) . $privateKey;         // private key with length prefix
+        // Keys for server
+        $echKeys = pack('n', strlen($privateKey)) . $privateKey;
+        $echKeys .= pack('n', strlen($echConfig)) . $echConfig;
 
         return [
             'ech_key' => base64_encode($echKeys),

@@ -102,8 +102,7 @@ class Surfboard extends AbstractProtocol
         ];
 
 
-        if (data_get($protocol_settings, 'plugin') && data_get($protocol_settings, 'plugin_opts')) {
-            $plugin = data_get($protocol_settings, 'plugin');
+        if (($plugin = Helper::shadowsocksPlugin($protocol_settings)) && data_get($protocol_settings, 'plugin_opts')) {
             $pluginOpts = data_get($protocol_settings, 'plugin_opts', '');
             // 解析插件选项
             $parsedOpts = collect(explode(';', $pluginOpts))
@@ -118,7 +117,7 @@ class Surfboard extends AbstractProtocol
                 ->all();
             switch ($plugin) {
                 case 'obfs':
-                    $config[] = "obfs={$parsedOpts['obfs']}";
+                    $config[] = 'obfs=' . ($parsedOpts['obfs'] ?? 'http');
                     if (isset($parsedOpts['obfs-host'])) {
                         $config[] = "obfs-host={$parsedOpts['obfs-host']}";
                     }

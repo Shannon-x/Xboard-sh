@@ -5,6 +5,7 @@ namespace App\Protocols;
 use App\Support\AbstractProtocol;
 use App\Support\CertPinHelper;
 use App\Models\Server;
+use App\Utils\Helper;
 
 class Loon extends AbstractProtocol
 {
@@ -74,8 +75,7 @@ class Loon extends AbstractProtocol
             'udp=true'
         ];
 
-        if (data_get($protocol_settings, 'plugin') && data_get($protocol_settings, 'plugin_opts')) {
-            $plugin = data_get($protocol_settings, 'plugin');
+        if (($plugin = Helper::shadowsocksPlugin($protocol_settings)) && data_get($protocol_settings, 'plugin_opts')) {
             $pluginOpts = data_get($protocol_settings, 'plugin_opts', '');
             // 解析插件选项
             $parsedOpts = collect(explode(';', $pluginOpts))
@@ -90,7 +90,7 @@ class Loon extends AbstractProtocol
                 ->all();
             switch ($plugin) {
                 case 'obfs':
-                    $config[] = "obfs-name={$parsedOpts['obfs']}";
+                    $config[] = 'obfs-name=' . ($parsedOpts['obfs'] ?? 'http');
                     if (isset($parsedOpts['obfs-host'])) {
                         $config[] = "obfs-host={$parsedOpts['obfs-host']}";
                     }

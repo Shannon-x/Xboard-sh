@@ -582,8 +582,8 @@ class SingBox extends AbstractProtocol
         $array['server_port'] = $server['port'];
         $array['method'] = data_get($protocol_settings, 'cipher');
         $array['password'] = data_get($server, 'password', $password);
-        if (data_get($protocol_settings, 'plugin') && data_get($protocol_settings, 'plugin_opts')) {
-            $array['plugin'] = data_get($protocol_settings, 'plugin');
+        if (($plugin = Helper::shadowsocksSip003Plugin($protocol_settings)) && data_get($protocol_settings, 'plugin_opts')) {
+            $array['plugin'] = $plugin;
             $array['plugin_opts'] = data_get($protocol_settings, 'plugin_opts', '');
         }
 
@@ -1050,15 +1050,13 @@ class SingBox extends AbstractProtocol
         // 面板 type=cloudflare 存的是 Xray 语法 "domain+doh-url"，直接下发会
         // "invalid ECH configs pem" 致整份配置启动失败；此时省略 config，
         // 由 sing-box 自行按 query_server_name / SNI 查 HTTPS 记录取回 ECH 配置。
-        $rawConfig = (string) data_get($normalized, 'config');
-        $config = str_contains($rawConfig, 'BEGIN ECH CONFIGS')
-            ? preg_split('/\R/', trim($rawConfig))
-            : null;
+        // 自定义的配置是裸 base64，那个域名下没有 HTTPS 记录可查，必须包成 PEM 下发。
+        $config = Helper::toSingBoxEchConfig(data_get($normalized, 'config'));
 
         // Client outbound only needs the public ECH config, not the server's private key
         $tlsConfig['ech'] = array_filter([
             'enabled'           => true,
-            'config'            => $config ?: null,
+            'config'            => $config,
             'query_server_name' => data_get($normalized, 'query_server_name'),
         ], fn($value) => $value !== null);
     }

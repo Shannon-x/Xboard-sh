@@ -247,8 +247,7 @@ class Stash extends AbstractProtocol
         $array['cipher'] = data_get($protocol_settings, 'cipher');
         $array['password'] = $uuid;
         $array['udp'] = true;
-        if (data_get($protocol_settings, 'plugin') && data_get($protocol_settings, 'plugin_opts')) {
-            $plugin = data_get($protocol_settings, 'plugin');
+        if (($plugin = Helper::shadowsocksPlugin($protocol_settings)) && data_get($protocol_settings, 'plugin_opts')) {
             $pluginOpts = data_get($protocol_settings, 'plugin_opts', '');
             $array['plugin'] = $plugin;
 
@@ -268,8 +267,8 @@ class Stash extends AbstractProtocol
             switch ($plugin) {
                 case 'obfs':
                     $array['plugin-opts'] = [
-                        'mode' => $parsedOpts['obfs'],
-                        'host' => $parsedOpts['obfs-host'],
+                        'mode' => $parsedOpts['obfs'] ?? 'http',
+                        'host' => $parsedOpts['obfs-host'] ?? '',
                     ];
 
                     // 可选path参数

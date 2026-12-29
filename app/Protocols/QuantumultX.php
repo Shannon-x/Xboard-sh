@@ -52,8 +52,7 @@ class QuantumultX extends AbstractProtocol
             "password={$password}",
         ];
 
-        if (data_get($protocol_settings, 'plugin') && data_get($protocol_settings, 'plugin_opts')) {
-            $plugin = data_get($protocol_settings, 'plugin');
+        if (($plugin = Helper::shadowsocksPlugin($protocol_settings)) && data_get($protocol_settings, 'plugin_opts')) {
             $pluginOpts = data_get($protocol_settings, 'plugin_opts', '');
             $parsedOpts = collect(explode(';', $pluginOpts))
                 ->filter()

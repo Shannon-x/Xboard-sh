@@ -9,6 +9,7 @@ use Symfony\Component\Yaml\Yaml;
 use App\Support\AbstractProtocol;
 use App\Support\CertPinHelper;
 use App\Support\UserProxyGroups;
+use App\Utils\Helper;
 
 class Clash extends AbstractProtocol
 {
@@ -180,8 +181,7 @@ class Clash extends AbstractProtocol
         $array['cipher'] = data_get($protocol_settings, 'cipher');
         $array['password'] = $uuid;
         $array['udp'] = true;
-        if (data_get($protocol_settings, 'plugin') && data_get($protocol_settings, 'plugin_opts')) {
-            $plugin = data_get($protocol_settings, 'plugin');
+        if (($plugin = Helper::shadowsocksPlugin($protocol_settings)) && data_get($protocol_settings, 'plugin_opts')) {
             $pluginOpts = data_get($protocol_settings, 'plugin_opts', '');
             $array['plugin'] = $plugin;
 

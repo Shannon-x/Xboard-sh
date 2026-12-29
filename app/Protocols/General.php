@@ -78,7 +78,7 @@ class General extends AbstractProtocol
             base64_encode(data_get($protocol_settings, 'cipher') . ":{$password}")
         );
         $addr = Helper::wrapIPv6($server['host']);
-        $plugin = data_get($protocol_settings, 'plugin');
+        $plugin = Helper::shadowsocksSip003Plugin($protocol_settings);
         $plugin_opts = data_get($protocol_settings, 'plugin_opts');
         $url = "ss://{$str}@{$addr}:{$server['port']}";
         if ($plugin && $plugin_opts) {

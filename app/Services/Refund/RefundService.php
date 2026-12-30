@@ -690,7 +690,7 @@ final class RefundService
         unset($meta['payg_granted']);
         $restored = (array) $state->before;
         $restored['d'] = (int) ($restored['d'] ?? 0) + $used;
-        $this->applyState($user, $restored);
+        OrderOpenRecorder::restore($user, $restored);
         return $frozen;
     }
 
@@ -725,25 +725,7 @@ final class RefundService
             return;
         }
         // 冻结期间流量不会再涨（套餐停用），已用量照申请前的原样放回
-        $this->applyState($user, $snapshot);
-    }
-
-    /**
-     * 把一份状态写回用户。UserObserver 在 plan_id / expired_at 变了而 next_reset_at 没变时会按月度规则
-     * 重算重置日：这里是照快照原样恢复，重置相关的三个字段保存后再直接写一遍，不让它被重算覆盖。
-     */
-    private function applyState(User $user, array $state): void
-    {
-        OrderOpenRecorder::apply($user, $state);
-        $user->save();
-        $pin = array_intersect_key($state, array_flip(['next_reset_at', 'last_reset_at', 'reset_count']));
-        if (array_key_exists('reset_count', $pin)) {
-            $pin['reset_count'] = (int) $pin['reset_count'];
-        }
-        if ($pin !== []) {
-            DB::table('v2_user')->where('id', $user->id)->update($pin);
-            $user->setRawAttributes(array_merge($user->getAttributes(), $pin), true);
-        }
+        OrderOpenRecorder::restore($user, $snapshot);
     }
 
     private function describeState(RefundRequest $refund): string

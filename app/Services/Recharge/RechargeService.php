@@ -7,11 +7,13 @@ use App\Jobs\OrderHandleJob;
 use App\Jobs\SendBillingMailJob;
 use App\Models\BalanceLog;
 use App\Models\Payment;
+use App\Models\PaymentVerification;
 use App\Models\RechargeOrder;
 use App\Models\User;
 use App\Services\Billing\BillingDocumentService;
 use App\Services\CheckoutService;
 use App\Services\Plugin\HookManager;
+use App\Services\Unpaid\UnpaidOrderService;
 use App\Services\UserService;
 use App\Support\AdminAlert;
 use App\Support\FeatureFlag;
@@ -211,6 +213,12 @@ class RechargeService
      */
     public function handleCallback(RechargeOrder $recharge, Payment $payment, string $callbackNo, array $verify): bool
     {
+        // 没收到钱、入账已被撤回的单，网关又推来同一笔「支付成功」：当初就是错报的，不能凭它再入账一次，
+        // 让 UnpaidOrderService 马上去查网关，真到账了由 recreditReverted 入账
+        if (UnpaidOrderService::expedite(PaymentVerification::SUBJECT_RECHARGE, (int) $recharge->id, $callbackNo)) {
+            return true;
+        }
+
         $attemptRef = is_string($verify['attempt_ref'] ?? null) ? (string) $verify['attempt_ref'] : null;
         $attempt = PaymentSessions::findFor($attemptRef, PaymentSessions::SUBJECT_RECHARGE, (int) $recharge->id, (int) $payment->id);
         $paidMinor = is_numeric($verify['paid_amount'] ?? null) ? (int) $verify['paid_amount'] : null;
@@ -292,6 +300,21 @@ class RechargeService
                 'admin_id' => $adminId,
             ]);
             $this->fireHooks($recharge, $recharge->payment);
+        }
+        return $outcome;
+    }
+
+    /**
+     * 因为没收到钱被撤回入账的充值单，刚向网关查实钱到了：重新入账（只由 UnpaidOrderService 调用）。
+     *
+     * @return string 见 credit()；'late' = 本次入账成功
+     */
+    public function recreditReverted(RechargeOrder $recharge, Payment $payment, string $callbackNo): string
+    {
+        $outcome = $this->credit((int) $recharge->id, $callbackNo, $payment);
+        if ($outcome === 'late') {
+            $recharge->refresh();
+            $this->afterCredit($recharge, $payment, true);
         }
         return $outcome;
     }

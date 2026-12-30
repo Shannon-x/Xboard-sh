@@ -6,6 +6,7 @@ use App\Models\Order;
 use App\Models\Payment;
 use App\Models\PaymentVerification;
 use App\Models\RechargeOrder;
+use App\Services\Unpaid\UnpaidOrderService;
 use App\Support\AdminAlert;
 use App\Support\EpayOrderQuery;
 use Illuminate\Support\Carbon;
@@ -21,6 +22,7 @@ use Illuminate\Support\Facades\Schema;
  * 每张单查到有结论就不再查：
  *   ok / mismatch / refunded / skipped —— 终态；mismatch 定论前再复查一次，两次一致才算；
  *   网关回答「没有这笔」 —— 10 分钟后再查一次，两次都没有才定为 not_found；
+ *   网关明确回答「未支付」（V2）—— 30 分钟后再查一次，两次都是就退回开通前（UnpaidOrderService），不封号；
  *   网络 / 网关 / 鉴权出错 —— 按 5 分钟、30 分钟、2 小时退避重试，不当成异常。
  * not_found / mismatch 确认后自动封号、收回套餐（PaymentEnforcement，管理员不常看 Telegram，不能等人处理）；
  * refunded 交给退款回查复核两次后处置。异常都推送管理员与客服（每张单只推一次），并进每日邮件汇总。
@@ -57,10 +59,13 @@ class PaymentVerificationService
 
     private PaymentEnforcement $enforcement;
 
+    private UnpaidOrderService $unpaid;
+
     public function __construct(?callable $query = null)
     {
         $this->query = $query ?? [EpayOrderQuery::class, 'query'];
         $this->enforcement = new PaymentEnforcement();
+        $this->unpaid = new UnpaidOrderService($this->query);
     }
 
     /**
@@ -199,6 +204,12 @@ class PaymentVerificationService
                 $row->gateway_status = $result['status'];
                 $row->gateway_money = $result['money'];
                 $row->gateway_type = $result['type'];
+                // 没收到钱：金额、单号都是这一单的，只是没付。别的情况（V1 的 0、已冻结…）仍走下面的老路
+                if ($issue !== null && UnpaidOrderService::enabled()
+                    && UnpaidOrderService::looksUnpaid((array) $payment->config, $result)
+                    && self::issueOf(['status' => 1] + $result, $subject) === null) {
+                    return $this->unpaid->observe($row, $payment);
+                }
                 if ($issue === null) {
                     return $this->conclude($row, PaymentVerification::VERDICT_OK, null, $now);
                 }
@@ -247,7 +258,7 @@ class PaymentVerificationService
         $lines = ['付款核验日报 ' . $day->format('Y-m-d')];
         $parts = [];
         foreach ([PaymentVerification::VERDICT_OK, PaymentVerification::VERDICT_NOT_FOUND, PaymentVerification::VERDICT_MISMATCH,
-                     PaymentVerification::VERDICT_REFUNDED, PaymentVerification::VERDICT_PENDING, PaymentVerification::VERDICT_ERROR,
+                     PaymentVerification::VERDICT_REFUNDED, PaymentVerification::VERDICT_UNPAID, PaymentVerification::VERDICT_PENDING, PaymentVerification::VERDICT_ERROR,
                      PaymentVerification::VERDICT_SKIPPED] as $verdict) {
             if (!empty($counts[$verdict])) {
                 $parts[] = PaymentVerification::LABELS[$verdict] . ' ' . $counts[$verdict];
@@ -416,7 +427,7 @@ class PaymentVerificationService
             if ($claimed === 1) {
                 $row->alerted_at = $now;
                 if ($outcome !== null) {
-                    $label = (PaymentVerification::LABELS[$verdict] ?? $verdict) . ($note ? '（' . $note . '）' : '');
+                    $label = PaymentVerification::LABELS[$verdict] . ($note ? '（' . $note . '）' : '');
                     $this->enforcement->alert($row, $outcome['user'], $outcome['snapshot'], '🚨 <b>付款核验异常，已自动封号</b>',
                         ['核验结论：' . TelegramService::escapeHtml($label) . '。订单是先开通的，现已收回。']);
                 } else {
@@ -435,7 +446,7 @@ class PaymentVerificationService
      *
      * @return array{0: string, 1: string}|null [结论, 说明]
      */
-    private static function issueOf(array $result, array $subject): ?array
+    public static function issueOf(array $result, array $subject): ?array
     {
         if ($result['status'] !== 1) {
             return [PaymentVerification::VERDICT_REFUNDED, '网关状态 ' . ($result['status'] ?? '未知') . '（未付或已退款）'];
@@ -451,7 +462,7 @@ class PaymentVerificationService
 
     private function retryLater(PaymentVerification $row, string $error, int $now): PaymentVerification
     {
-        $errors = max(1, (int) $row->attempts - (int) $row->miss_count);
+        $errors = max(1, (int) $row->attempts - (int) $row->miss_count - (int) $row->unpaid_count);
         $delay = self::ERROR_BACKOFF[min($errors, count(self::ERROR_BACKOFF)) - 1];
         $row->verdict = PaymentVerification::VERDICT_ERROR;
         $row->last_error = mb_substr($error, 0, 255);

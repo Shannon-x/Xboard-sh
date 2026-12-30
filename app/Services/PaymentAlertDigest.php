@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Jobs\SendEmailJob;
 use App\Models\PaymentVerification;
 use App\Models\User;
+use App\Services\Unpaid\UnpaidOrderService;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
@@ -148,7 +149,28 @@ final class PaymentAlertDigest
             array_keys($counts), $counts
         )));
 
-        // 5) 支付投诉
+        // 5) 开通了但没收到钱的：自动退回的、之后到账重新开通的、没能自动退回要人看的
+        $reverted = PaymentVerification::whereBetween('reverted_at', [$since, $until])->orderBy('reverted_at')->get();
+        $reopened = PaymentVerification::whereBetween('reopened_at', [$since, $until])->count();
+        $held = PaymentVerification::whereIn('verdict', PaymentVerification::RETRYABLE)
+            ->where('unpaid_count', '>=', UnpaidOrderService::CONFIRMATIONS)->whereNotNull('alerted_at')
+            ->where('checked_at', '>=', $since)->orderBy('id')->get();
+        if ($reverted->isNotEmpty() || $reopened > 0 || $held->isNotEmpty()) {
+            $lines[] = '';
+            $lines[] = '【没收到钱的单】自动退回 ' . $reverted->count() . " 笔，之后到账重新开通 {$reopened} 笔";
+            foreach ($reverted->take(self::LIST_LIMIT) as $row) {
+                $lines[] = '- ' . $this->describe($row);
+            }
+            if ($held->isNotEmpty()) {
+                $needsAction += $held->count();
+                $lines[] = '没能自动退回、需要人工看的 ' . $held->count() . ' 笔：';
+                foreach ($held->take(self::LIST_LIMIT) as $row) {
+                    $lines[] = '- ' . $this->describe($row) . '（' . $row->last_error . '）';
+                }
+            }
+        }
+
+        // 6) 支付投诉
         $complaints = array_values(array_filter(
             (array) Cache::get(self::COMPLAINT_CACHE_KEY, []),
             fn ($i) => (int) ($i['at'] ?? 0) >= $since && (int) ($i['at'] ?? 0) <= $until

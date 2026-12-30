@@ -26,6 +26,11 @@ use Illuminate\Database\Eloquent\Model;
  * @property int|null $alerted_at
  * @property array|null $enforce_snapshot 自动处置前的用户状态；封号满期删号后另有 deleted（删前的邮箱、单号等）
  * @property int|null $user_deleted_at 封号满期自动删号的时间
+ * @property int $unpaid_count 网关返回「未支付」的次数
+ * @property int|null $unpaid_since
+ * @property int|null $reverted_at 确认没收到钱、已退回开通前的时间
+ * @property int|null $reopened_at 退回之后钱到了、重新开通的时间
+ * @property array|null $revert_snapshot 退回时动过什么（见 App\Services\Unpaid\UnpaidOrderService）
  */
 class PaymentVerification extends Model
 {
@@ -51,6 +56,11 @@ class PaymentVerification extends Model
         'refunded_at' => 'integer',
         'enforce_snapshot' => 'array',
         'user_deleted_at' => 'integer',
+        'unpaid_count' => 'integer',
+        'unpaid_since' => 'integer',
+        'reverted_at' => 'integer',
+        'reopened_at' => 'integer',
+        'revert_snapshot' => 'array',
     ];
 
     public const SUBJECT_ORDER = 'order';
@@ -66,6 +76,8 @@ class PaymentVerification extends Model
     public const VERDICT_MISMATCH = 'mismatch';
     /** 网关有这笔，但状态不是已付（未付成功或已退款） */
     public const VERDICT_REFUNDED = 'refunded';
+    /** 网关两次都说没付过款：已退回开通前，之后继续查，钱到了会重新开通并改回 ok。不是用户的问题，不算 ANOMALIES */
+    public const VERDICT_UNPAID = 'unpaid';
     /** 网络 / 网关 / 鉴权出错，稍后重试 */
     public const VERDICT_ERROR = 'error';
     /** 不适用网关核验（人工补单、链上直付、找不到支付配置等） */
@@ -83,6 +95,7 @@ class PaymentVerification extends Model
         self::VERDICT_NOT_FOUND => '网关查不到',
         self::VERDICT_MISMATCH => '金额或单号不符',
         self::VERDICT_REFUNDED => '网关未付或已退款',
+        self::VERDICT_UNPAID => '没收到钱，已退回',
         self::VERDICT_ERROR => '查询出错',
         self::VERDICT_SKIPPED => '跳过',
     ];

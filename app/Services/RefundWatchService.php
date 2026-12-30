@@ -7,6 +7,7 @@ use App\Models\Payment;
 use App\Models\PaymentVerification;
 use App\Models\RechargeOrder;
 use App\Models\User;
+use App\Services\Unpaid\UnpaidOrderService;
 use App\Support\AdminAlert;
 use App\Support\EpayOrderQuery;
 use App\Support\EpayV2;
@@ -93,6 +94,15 @@ final class RefundWatchService
             ?? $this->verifyNow($subject['type'], $subject['id']);
         if (!$row || $row->refunded_at !== null || $row->verdict === PaymentVerification::VERDICT_SKIPPED) {
             return null;
+        }
+        // 没收到钱、已退回开通前的单不按「已付款的单」回查（那边会封号）：让 UnpaidOrderService 马上再查一次。
+        // 正在核对是不是没收到钱的，也等那边的结论
+        if ($row->verdict === PaymentVerification::VERDICT_UNPAID) {
+            UnpaidOrderService::expedite((string) $row->subject_type, (int) $row->subject_id, $callbackNo);
+            return 'errors';
+        }
+        if (UnpaidOrderService::isSuspect($row)) {
+            return 'errors';
         }
         return $this->recheck($row, $subject['paid_at'], $source);
     }

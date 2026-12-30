@@ -427,7 +427,7 @@ class PaymentVerificationService
             if ($claimed === 1) {
                 $row->alerted_at = $now;
                 if ($outcome !== null) {
-                    $label = (PaymentVerification::LABELS[$verdict] ?? $verdict) . ($note ? '（' . $note . '）' : '');
+                    $label = PaymentVerification::LABELS[$verdict] . ($note ? '（' . $note . '）' : '');
                     $this->enforcement->alert($row, $outcome['user'], $outcome['snapshot'], '🚨 <b>付款核验异常，已自动封号</b>',
                         ['核验结论：' . TelegramService::escapeHtml($label) . '。订单是先开通的，现已收回。']);
                 } else {

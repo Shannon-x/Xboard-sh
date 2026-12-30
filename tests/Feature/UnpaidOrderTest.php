@@ -372,6 +372,90 @@ class UnpaidOrderTest extends TestCase
         Bus::assertNotDispatched(SendTelegramJob::class);
     }
 
+    /**
+     * 照线上那 4 笔当时的真实数据重放一遍（套餐规格、开通前的账户状态、金额、之后用掉的流量；时间按付款时刻平移到现在）。
+     * 开通前状态取自 v2_order_open_state，网关应答是 12 月 30 日再查一次的结果：4 笔都是状态 0、金额一致、没有上游交易号。
+     */
+    public function test_replay_of_the_four_orders_of_december_29(): void
+    {
+        config(['v2board.payg_plan_ids' => [52]]);
+        foreach ([
+            [19, 20, '美国静态家宽第11车', 250, 1, 500, 5, ['monthly' => 20, 'quarterly' => 57, 'half_yearly' => 108]],
+            [52, 65, '上网按量', 100, 2, 500, 3, ['onetime' => 15]],
+            [53, 65, '上网套餐·体验版（50G）', 50, 0, 100, 2, ['monthly' => 5, 'quarterly' => 14.25, 'half_yearly' => 27]],
+            [54, 65, '上网套餐·轻享版（100G）', 100, 0, 400, 3, ['yearly' => 107, 'monthly' => 10, 'quarterly' => 28.5, 'half_yearly' => 54]],
+        ] as [$id, $group, $name, $gb, $reset, $speed, $devices, $prices]) {
+            (new Plan())->forceFill([
+                'id' => $id, 'group_id' => $group, 'name' => $name, 'transfer_enable' => $gb, 'reset_traffic_method' => $reset,
+                'speed_limit' => $speed, 'device_limit' => $devices, 'prices' => $prices, 'show' => true, 'sell' => true, 'renew' => true,
+            ])->save();
+        }
+        $snapshot = function (int $planId, int $amount, array $granted, array $extra = []): array {
+            $plan = Plan::find($planId);
+            return $extra + [
+                'name' => $plan->name, 'amount' => $amount, 'version' => 1, 'group_id' => $plan->group_id, 'granted_groups' => $granted,
+                'options' => ['speed_limit' => $plan->speed_limit, 'addon_groups' => [], 'device_limit' => $plan->device_limit, 'transfer_enable' => $plan->transfer_enable],
+                'reset_traffic_method' => $plan->reset_traffic_method,
+            ];
+        };
+        $inviter = $this->user();
+        $renewer = $this->user(['invite_user_id' => $inviter->id]);
+        $newcomer = $this->user();
+        $switcher = $this->user();
+        $now = time();
+        $migration = ['plan_id' => 19, 'before_order_id' => 38642];
+        OrderOpenRecorder::restore($renewer, [
+            'plan_id' => 19, 'group_id' => 20, 'expired_at' => $now + 107133, 'transfer_enable' => 375809638400, 'transfer_topup' => 107374182400,
+            'u' => 35270306969, 'd' => 340575078164, 'speed_limit' => 500, 'device_limit' => 5,
+            'plan_options' => ['speed_limit' => 500, 'addon_groups' => [], 'device_limit' => 5, 'granted_groups' => [], 'addon_migration' => $migration, 'transfer_enable' => 250],
+            'next_reset_at' => $now + 107133, 'last_reset_at' => $now - 2484867, 'reset_count' => 9,
+        ]);
+        OrderOpenRecorder::restore($switcher, [
+            'plan_id' => 54, 'group_id' => 65, 'expired_at' => $now - 175201, 'transfer_enable' => 107374182400, 'transfer_topup' => 0,
+            'u' => 198072859, 'd' => 8229928650, 'speed_limit' => 400, 'device_limit' => 3,
+            'plan_options' => ['speed_limit' => 400, 'addon_groups' => [], 'device_limit' => 3, 'granted_groups' => [66], 'transfer_enable' => 100],
+            'next_reset_at' => $now + 233243, 'last_reset_at' => $now - 2445151, 'reset_count' => 9,
+        ]);
+        $before = array_map(fn (User $u) => $this->state($u), [$renewer, $newcomer, $switcher]);
+
+        $orders = [
+            99773 => $this->open($renewer->fresh(), ['plan_id' => 19, 'type' => Order::TYPE_RENEWAL, 'period' => 'quarterly', 'total_amount' => 5700, 'handling_amount' => 228,
+                'plan_snapshot' => $snapshot(19, 5700, [], ['addon_migration' => $migration]), 'invite_user_id' => $inviter->id, 'commission_status' => 0, 'commission_balance' => 1710]),
+            99697 => $this->open($newcomer->fresh(), ['plan_id' => 53, 'period' => 'quarterly', 'total_amount' => 1425, 'handling_amount' => 57, 'plan_snapshot' => $snapshot(53, 1425, [66])]),
+            99776 => $this->open($switcher->fresh(), ['plan_id' => 52, 'period' => 'onetime', 'total_amount' => 1500, 'handling_amount' => 60, 'plan_snapshot' => $snapshot(52, 1500, [66, 67])]),
+            99777 => $this->open($switcher->fresh(), ['plan_id' => 54, 'period' => 'monthly', 'total_amount' => 1000, 'handling_amount' => 40, 'plan_snapshot' => $snapshot(54, 1000, [66])]),
+        ];
+        // 重放和线上当时一致：99777 开通前是按量钱包（100 GB + 首充送的 10 GB）
+        $this->assertSame([52, 118111600640], [(int) OrderOpenState::find($orders[99777]->id)->before['plan_id'], (int) OrderOpenState::find($orders[99777]->id)->before['transfer_enable']]);
+        foreach ($orders as $order) {
+            $this->says($order, 0);
+        }
+        // 对照：同一时间一笔正常付款的单
+        $payer = $this->user();
+        $paid = $this->open($payer, ['plan_id' => 54, 'total_amount' => 1000, 'handling_amount' => 40, 'plan_snapshot' => $snapshot(54, 1000, [66])]);
+        $this->says($paid, 1);
+        $payerState = $this->state($payer);
+        $renewer->fresh()->increment('d', 3316845150);
+        $switcher->fresh()->increment('d', 3463899817);
+
+        $this->twoChecks();
+        $this->later(11);
+        foreach ($orders as $id => $order) {
+            $this->assertSame('unpaid', $this->row($order)->verdict, $id . ' ' . $this->row($order)->last_error);
+            $this->assertSame(Order::STATUS_CANCELLED, (int) $order->fresh()->status);
+        }
+        $before[0]['d'] += 3316845150;
+        $before[2]['d'] += 3463899817;
+        foreach ([$renewer, $newcomer, $switcher] as $i => $user) {
+            $this->assertEquals($before[$i], $this->state($user), '回到开通前：第 ' . ($i + 1) . ' 个用户');
+            $this->assertSame(0, (int) $user->fresh()->banned);
+        }
+        $this->assertSame([1, 1, 2, 0], array_map(fn (User $u) => count($this->mails($u)), [$renewer, $newcomer, $switcher, $payer]));
+        $this->assertSame(3, (int) $orders[99773]->fresh()->commission_status);
+        $this->assertSame(0, PaygLog::where('user_id', $switcher->id)->count(), '首充赠送没被占用');
+        $this->assertSame(['ok', $payerState], [$this->row($paid)->verdict, $this->state($payer)]);
+    }
+
     // ───────────────────────── 不误伤付了款的 ─────────────────────────
 
     public function test_a_payment_that_shows_up_on_the_second_check_is_left_alone(): void

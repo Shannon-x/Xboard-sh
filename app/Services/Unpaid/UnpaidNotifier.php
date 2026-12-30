@@ -113,7 +113,7 @@ final class UnpaidNotifier
 
     private static function orderName(Order $order): string
     {
-        $plan = (string) (((array) ($order->plan_snapshot ?? []))['name'] ?? $order->plan?->name ?? '');
+        $plan = (string) (((array) ($order->plan_snapshot ?? []))['name'] ?? Plan::whereKey($order->plan_id)->value('name'));
         $plan = $plan !== '' ? "「{$plan}」" : '';
         return match (true) {
             (string) $order->period === Plan::PERIOD_TRAFFIC_TOPUP => $plan . '流量加购',

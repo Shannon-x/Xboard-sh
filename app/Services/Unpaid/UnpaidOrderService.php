@@ -343,7 +343,7 @@ final class UnpaidOrderService
     private function restoreAccount(User $user, Order $order): array
     {
         $state = OrderOpenState::find($order->id);
-        if (!$state || !is_array($state->before) || !is_array($state->after)) {
+        if (!$state || $state->after === null) {
             throw UnpaidHold::manual('没有完整的开通记录，不知道开通前是什么样');
         }
         if (!self::untouchedSinceOpen($user, $state)) {
@@ -399,7 +399,7 @@ final class UnpaidOrderService
     private function undoTrafficReset(User $user, Order $order): array
     {
         $state = OrderOpenState::find($order->id);
-        if (!$state || !is_array($state->before) || !is_array($state->after)) {
+        if (!$state || $state->after === null) {
             throw UnpaidHold::manual('没有完整的开通记录，不知道重置前用了多少流量');
         }
         if (self::resetSince($user, $state)) {
@@ -571,9 +571,7 @@ final class UnpaidOrderService
         $row->unpaid_count = 0;
         $row->last_error = '退回之后钱到了，已重新开通';
         // 从新的付款时间起重新走退款回查
-        $row->recheck_stage = 0;
-        $row->recheck_at = null;
-        $row->save();
+        $row->forceFill(['recheck_stage' => 0, 'recheck_at' => null])->save();
         Log::info('[unpaid] 钱到了，已重新开通', ['subject' => $row->subject_type . ':' . $row->subject_id, 'user_id' => $row->user_id]);
         if ($fresh) {
             UnpaidNotifier::reopened($row);

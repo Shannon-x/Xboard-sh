@@ -757,12 +757,6 @@ parameters:
 			path: app/Services/PaymentLinkReport.php
 
 		-
-			message: '#^Offset ''mismatch''\|''not_found'' on array\{pending\: ''待重试'', ok\: ''一致'', not_found\: ''网关查不到'', mismatch\: ''金额或单号不符'', refunded\: ''网关未付或已退款'', error\: ''查询出错'', skipped\: ''跳过''\} on left side of \?\? always exists and is not nullable\.$#'
-			identifier: nullCoalesce.offset
-			count: 1
-			path: app/Services/PaymentVerificationService.php
-
-		-
 			message: '#^Access to an undefined property App\\Models\\Plan\:\:\$customization\.$#'
 			identifier: property.notFound
 			count: 7

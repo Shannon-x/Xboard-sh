@@ -171,7 +171,7 @@ final class PaymentEnforcement
 
     /** 订单 commission_status：2 已发放，3 无效（与后台订单管理一致） */
     private const COMMISSION_PAID = 2;
-    private const COMMISSION_INVALID = 3;
+    public const COMMISSION_INVALID = 3;
 
     /** 封号、收回套餐、重置订阅、踢下线；返回处置前的状态快照。须在事务里调用 */
     public function suspend(User $user, string $remark): array

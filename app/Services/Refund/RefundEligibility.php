@@ -10,6 +10,7 @@ use App\Models\Plan;
 use App\Models\RefundRequest;
 use App\Models\User;
 use App\Services\Payg\PaygConfig;
+use App\Services\Unpaid\UnpaidOrderService;
 
 /**
  * 一张订单现在能不能自助退款，以及能退多少。用户端「申请退款」按钮、提交申请时的复核都用这一处。
@@ -142,8 +143,9 @@ final class RefundEligibility
         }
 
         $verification = PaymentVerification::where('subject_type', PaymentVerification::SUBJECT_ORDER)
-            ->where('subject_id', $order->id)->first(['verdict', 'refunded_at']);
-        if ($verification && ($verification->refunded_at !== null || in_array($verification->verdict, PaymentVerification::ANOMALIES, true))) {
+            ->where('subject_id', $order->id)->first(['verdict', 'refunded_at', 'unpaid_count']);
+        if ($verification && ($verification->refunded_at !== null || in_array($verification->verdict, PaymentVerification::ANOMALIES, true)
+            || UnpaidOrderService::isSuspect($verification))) {
             return $deny('payment_abnormal');
         }
 
@@ -249,7 +251,7 @@ final class RefundEligibility
      *   - 换之前是按量钱包的，钱包的折抵按整个钱包算（PaygService::applySurplus），快照换回去对不上账，不退；
      *   - 被折抵掉的旧订单必须还都是「已折抵」：退款完成时要把它们改回「已完成」，中间被别的单动过就对不上了。
      */
-    private static function upgradeProblem(Order $order, OrderOpenState $state): ?string
+    public static function upgradeProblem(Order $order, OrderOpenState $state): ?string
     {
         if ((int) ($order->refund_amount ?? 0) > 0) {
             return 'type_unsupported';

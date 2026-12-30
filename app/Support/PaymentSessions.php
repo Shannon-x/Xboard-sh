@@ -3,6 +3,8 @@
 namespace App\Support;
 
 use App\Models\Payment;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Plugin\PaymentAttempt\Support\Attempts;
 
 /**
@@ -93,6 +95,22 @@ final class PaymentSessions
             return null;
         }
         return $attempt;
+    }
+
+    /**
+     * 这张单除了 $callbackNo 这一笔，还有没有别的会话收到过钱（用户换过支付方式、两条链接都付了）。
+     * 只看表不看插件类：插件停用了，以前的会话记录照样算数。
+     */
+    public static function paidByAnother(string $subjectType, int $subjectId, string $callbackNo): bool
+    {
+        if (!Schema::hasTable('plugin_payment_attempts')) {
+            return false;
+        }
+        return DB::table('plugin_payment_attempts')
+            ->where('order_id', $subjectId)->where('subject_type', $subjectType)
+            ->whereIn('status', [self::ATTEMPT_PAID, self::ATTEMPT_REFUNDED])
+            ->whereNotNull('callback_no')->where('callback_no', '!=', $callbackNo)
+            ->exists();
     }
 
     /** 标记会话已收款（单据已因这条会话入账）。幂等，失败只记日志。 */

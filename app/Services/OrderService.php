@@ -32,7 +32,7 @@ use App\Services\PlanService;
 
 class OrderService
 {
-    private const BYTES_PER_GB = 1073741824;
+    public const BYTES_PER_GB = 1073741824;
 
     /**
      * 迟到支付自动复活的最大迟到窗口（秒）。
@@ -953,9 +953,11 @@ class OrderService
      * 上游）才会被调用，且调用前已强制校验回调网关与订单 payment_id 同源，因此攻击者
      * 无法为他人订单触发重开，只能重开自己真实支付过的订单。
      *
+     * @param bool $revertedUnpaid 这张单是因为「没收到钱」被自动退回的（UnpaidOrderService），刚向网关查实钱到了：
+     *                             它带着同一个流水号被取消，允许凭这个流水号重开。只有那里能传 true，回调一律不传
      * @return string 'reopened' | 'duplicate' | 'manual' | 'missing' | 'unexpected' | 'error'
      */
-    public function reopenFromCancelled(string $callbackNo, ?int $callbackPaymentId = null): string
+    public function reopenFromCancelled(string $callbackNo, ?int $callbackPaymentId = null, bool $revertedUnpaid = false): string
     {
         $tradeNo = $this->order->trade_no;
 
@@ -964,7 +966,7 @@ class OrderService
         }
 
         try {
-            $action = DB::transaction(function () use ($tradeNo, $callbackNo, $callbackPaymentId) {
+            $action = DB::transaction(function () use ($tradeNo, $callbackNo, $callbackPaymentId, $revertedUnpaid) {
                 $locked = Order::where('trade_no', $tradeNo)->lockForUpdate()->first();
                 if (!$locked) {
                     return 'missing';
@@ -977,11 +979,14 @@ class OrderService
                 if ((int) $locked->status !== Order::STATUS_CANCELLED) {
                     return 'unexpected';
                 }
-                // 收过款之后才被取消的单（目前只有开通不了、已把钱退回余额的加购单）：
+                // 收过款之后才被取消的单（开通不了、已把钱退回余额的加购单，退过款的单，没收到钱被退回的单）：
                 // 同一笔回调重投是重复通知；换一笔新流水是重复付款。两种都不能重开——
                 // 重开会把同一笔钱再开通或再退一次。超时自动取消的单从没付过款，callback_no 为空，不受影响。
                 if ((string) ($locked->callback_no ?? '') !== '') {
-                    return hash_equals((string) $locked->callback_no, $callbackNo) ? 'duplicate' : 'manual';
+                    $same = hash_equals((string) $locked->callback_no, $callbackNo);
+                    if (!$same || !$revertedUnpaid) {
+                        return $same ? 'duplicate' : 'manual';
+                    }
                 }
 
                 // 网关绑定必须在持有订单行锁时复核，避免 controller 预读后 checkout
@@ -1592,7 +1597,7 @@ class OrderService
         }
     }
 
-    private function restoreCouponUsage(Order $order): void
+    public function restoreCouponUsage(Order $order): void
     {
         if (!$order->coupon_id) {
             return;

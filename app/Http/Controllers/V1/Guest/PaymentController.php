@@ -6,11 +6,13 @@ use App\Exceptions\ApiException;
 use App\Http\Controllers\Controller;
 use App\Models\Order;
 use App\Models\Payment;
+use App\Models\PaymentVerification;
 use App\Models\RechargeOrder;
 use App\Services\OrderService;
 use App\Services\PaymentService;
 use App\Services\Recharge\RechargeService;
 use App\Services\TelegramService;
+use App\Services\Unpaid\UnpaidOrderService;
 use App\Support\FeatureFlag;
 use App\Support\PaymentGatewayBinding;
 use App\Support\PaymentMetrics;
@@ -226,6 +228,8 @@ class PaymentController extends Controller
                 HookManager::call('payment.notify.success', $orderService->order);
                 return true;
             case 'duplicate':
+                // 没收到钱被自动退回的单，网关又推来同一笔「支付成功」：马上去查一次，真到账了就重新开通
+                UnpaidOrderService::expedite(PaymentVerification::SUBJECT_ORDER, (int) $order->id, $callbackNo);
                 return true;
             default: // 'manual' | 'missing' | 'unexpected' | 'error'
                 return $this->flagLatePaymentForReview($order, $callbackNo, $result);

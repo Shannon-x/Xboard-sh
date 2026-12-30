@@ -257,13 +257,16 @@ final class UnpaidOrderService
 
         $snapshot = ['kind' => null, 'user_before' => OrderOpenRecorder::stateOf($user)];
         $usage = $this->usageOfEarlierOrders($user, $order);
+        $usedBefore = (int) ($user->u ?? 0) + (int) ($user->d ?? 0);
         $snapshot = array_merge($snapshot, match (true) {
             (string) $order->period === Plan::PERIOD_TRAFFIC_TOPUP => $this->takeBackTopup($user, $order),
             (string) $order->period === Plan::PERIOD_RESET_TRAFFIC => $this->undoTrafficReset($user, $order),
             RefundTraffic::stackedGrant($order) !== null => $this->takeBackWalletRecharge($user, $order),
             default => $this->restoreAccount($user, $order),
         });
-        $this->rebaseline($user, $usage);
+        if ((int) ($user->u ?? 0) + (int) ($user->d ?? 0) !== $usedBefore) {
+            $this->rebaseline($user, $usage);
+        }
 
         // 按量钱包的入账记录一并删掉：留着的话首充赠送算用过了，用户真正充值时就拿不到
         $snapshot['payg_logs'] = PaygLog::where('order_id', $order->id)->count();

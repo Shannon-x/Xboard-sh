@@ -27,7 +27,7 @@ use Tests\TestCase;
  *   - 同一按量套餐再买 = 续费（不折抵），流量叠加、已用不清零；没配置 payg_plan_ids 时与原一次性套餐逐字相同（覆盖）。
  *   - 赠送在开通时加：本单折前金额满档位送若干元（换成 GB），每个用户第一次充值另送 N GB。
  *   - 换包月：按整个钱包实付 × 剩余 / 发放总量折抵（赠送不折成钱）。
- *   - 月度保底：有使用但不足 ¥5 的月份从余额补扣差额，余额不够扣到 0；每人每月一次。
+ *   - 月度保底：有使用但不足 ¥5 的月份从余额补扣差额，余额不够扣到 0；每人每月一次；第一次开通的当月不收。
  *   - 自动补充：低于 ¥3 且开了开关，用账户余额买一份；余额不够不下单。
  */
 class PaygWalletTest extends TestCase
@@ -287,13 +287,68 @@ class PaygWalletTest extends TestCase
         $this->assertSame(['status' => 'charged', 'amount' => 75, 'bytes' => 5 * self::GB], $result);
         $this->assertSame(0, (int) $user->fresh()->transfer_enable);
 
-        // 钱包这个月中旬才开：开之前那几天（还在别的套餐上）用的不算
+        // 钱包这个月中旬才重开（以前开过）：开之前那几天（还在别的套餐上）用的不算
         $late = $this->walletFromLastMonth();
-        PaygLog::where('user_id', $late->id)->update(['created_at' => $last->copy()->addDays(20)->timestamp]);
+        $this->reopen($late, $last->copy()->addDays(20));
         $this->usage($late, $last->copy()->addDays(5), 30 * self::GB);
         $this->usage($late, $last->copy()->addDays(25), 1 * self::GB);
         $result = app(PaygService::class)->settleFloor($late->fresh(), $last);
         $this->assertSame(['status' => 'charged', 'amount' => 485, 'bytes' => PaygConfig::bytesFor(15, 485)], $result);
+    }
+
+    /** 换到别的套餐又换回来：留下第二条开通记录 */
+    private function reopen(User $user, Carbon $at): void
+    {
+        PaygLog::create(['user_id' => $user->id, 'plan_id' => $user->plan_id, 'type' => PaygLog::TYPE_RECHARGE,
+            'opening' => 1, 'amount' => 1500, 'bytes' => 100 * self::GB]);
+        PaygLog::where('user_id', $user->id)->orderByDesc('id')->limit(1)->update(['created_at' => $at->timestamp]);
+    }
+
+    public function test_floor_is_waived_in_the_month_the_first_wallet_opens_and_charged_from_the_next(): void
+    {
+        $last = Carbon::now()->startOfMonth()->subMonth();
+        $user = $this->walletFromLastMonth();
+        // 上个月最后一天 23 点才第一次开通，用了 79 MB
+        PaygLog::where('user_id', $user->id)->update(['created_at' => $last->copy()->endOfMonth()->subHour()->timestamp]);
+        $this->usage($user, $last->copy()->endOfMonth(), 79 * 1048576);
+
+        $service = app(PaygService::class);
+        $this->assertSame(['status' => 'first_month'], $service->settleFloor($user, $last, true));
+        $this->artisan('payg:settle-floor')->expectsOutputToContain('first_month 1')->assertSuccessful();
+        $this->assertSame(100 * self::GB, (int) $user->fresh()->transfer_enable, '开通当月一个字节都不扣');
+        $this->assertSame(0, PaygLog::where('type', PaygLog::TYPE_FLOOR)->count());
+
+        $status = $service->status($user->fresh());
+        $this->assertFalse($status['floor_waived'], '本月不是开通当月，照常有保底');
+        $this->assertTrue($status['last_month']['settled'], '不收的月份不能一直显示待结算');
+        $months = $service->ledger($user->fresh())['months'];
+        $this->assertSame([false, true], [$months[0]['floor_waived'], $months[1]['floor_waived']]);
+        $this->assertSame(0, $months[1]['floor_charged']);
+
+        // 上上个月开通的：上上个月（开通当月）不收，上个月起照常收
+        $older = $this->walletFromLastMonth();
+        $opened = $last->copy()->subMonth();
+        $this->usage($older, $opened->copy()->addDays(3), 1 * self::GB);
+        $this->usage($older, $last->copy()->addDays(3), 1 * self::GB);
+        $this->assertSame('first_month', $service->settleFloor($older, $opened)['status']);
+        $this->assertSame(['status' => 'charged', 'amount' => 485, 'bytes' => PaygConfig::bytesFor(15, 485)], $service->settleFloor($older, $last));
+    }
+
+    public function test_reopening_a_wallet_does_not_earn_another_free_month(): void
+    {
+        $last = Carbon::now()->startOfMonth()->subMonth();
+        // 两个月前就开过，上个月换走又换回来
+        $user = $this->walletFromLastMonth();
+        $this->reopen($user, $last->copy()->addDays(20));
+        $this->usage($user, $last->copy()->addDays(25), 1 * self::GB);
+        $this->assertSame('charged', app(PaygService::class)->settleFloor($user->fresh(), $last)['status']);
+
+        // 第一次开通和重开都在上个月：还是开通当月，不收
+        $new = $this->walletFromLastMonth();
+        PaygLog::where('user_id', $new->id)->update(['created_at' => $last->copy()->addDays(2)->timestamp]);
+        $this->reopen($new, $last->copy()->addDays(20));
+        $this->usage($new, $last->copy()->addDays(25), 1 * self::GB);
+        $this->assertSame('first_month', app(PaygService::class)->settleFloor($new->fresh(), $last)['status']);
     }
 
     // ───────────────────────── 自动补充 ─────────────────────────
@@ -379,6 +434,7 @@ class PaygWalletTest extends TestCase
         $this->assertSame(15, $payg['unit_price']);
         $this->assertSame(30, $payg['month_used'], '2 GB × ¥0.15');
         $this->assertSame(500, $payg['monthly_floor']);
+        $this->assertTrue($payg['floor_waived'], '本月第一次开通');
         $this->assertSame(['enabled' => false, 'site_enabled' => true, 'threshold' => 300, 'amount' => 1500, 'balance_enough' => false], $payg['auto_topup']);
 
         $this->postJson('/api/v1/user/update', ['payg_auto_topup' => 1])->assertOk();

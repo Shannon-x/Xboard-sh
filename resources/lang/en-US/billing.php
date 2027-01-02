@@ -49,7 +49,7 @@ return [
         'balance_after' => 'Traffic remaining after deduction',
         'not_payment_note' => 'This statement records the monthly minimum shortfall deducted from your prepaid pay-as-you-go traffic. It is not a new payment: nothing was charged to a card or any online payment method, and your account balance is unchanged.',
         'short_note' => 'Your pay-as-you-go balance was not enough and was deducted to 0; the remaining :amount will not be collected.',
-        'rule_note' => 'Monthly minimum rule: in a calendar month with usage, if usage valued at the unit price is below :floor, the difference is deducted from your pay-as-you-go balance. Months without usage are not charged.',
+        'rule_note' => 'Monthly minimum rule: in a calendar month with usage, if usage valued at the unit price is below :floor, the difference is deducted from your pay-as-you-go balance. Months without usage are not charged, nor is the month in which you first open a pay-as-you-go plan.',
     ],
     'invoice' => [
         'subject_first' => 'Renewal invoice :no: :plan expires on :date - :app',

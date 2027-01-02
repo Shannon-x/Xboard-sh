@@ -223,8 +223,21 @@ class PaygService
     // ───────────────────────── 月度保底 ─────────────────────────
 
     /**
+     * [from, to) 是不是这个用户第一次开通按量钱包的那个月：当月不收保底，从下个月起收
+     * （不然月底才充值的人，用几百 MB 也会在 1 号被扣掉约 33 GB）。
+     *
+     * 只认第一次开通，不认之后重开的：换到别的套餐再换回来也会开一个新钱包，按「这次开通」算的话，
+     * 每个月来回换一次就永远不用付保底。开通记录被删的（没收到钱自动退回的单）本来就不算开通过。
+     */
+    private static function firstMonth(int $userId, int $from, int $to): bool
+    {
+        $first = PaygLog::where('user_id', $userId)->where('opening', 1)->min('created_at');
+        return $first !== null && (int) $first >= $from && (int) $first < $to;
+    }
+
+    /**
      * 结算某个月的保底：这个月有用量、但按单价折算不足保底的，从钱包里补扣差额（余额不够就扣到 0 为止，不欠费）。
-     * 没用的月份不扣。每人每月只结算一次（唯一键兜底并发）。
+     * 没用的月份不扣，第一次开通按量的当月也不扣（见 firstMonth）。每人每月只结算一次（唯一键兜底并发）。
      *
      * 真的扣了钱（金额 > 0）的，事务提交后在「账单与收据」里开一份保底扣费凭证并按收据的规则投递
      * （issueFloorDocument）；凭证开不出来、邮件发不出去都只记日志，不影响这次扣费。
@@ -252,6 +265,7 @@ class PaygService
         $usedCents = PaygConfig::centsFor($unit, $usage);
         $shortfall = $config->monthlyFloor - $usedCents;
         if ($shortfall <= 0) return ['status' => 'above_floor'];
+        if (self::firstMonth((int) $user->id, $from, $to)) return ['status' => 'first_month'];
         $want = PaygConfig::bytesFor($unit, $shortfall);
         if ($dryRun) return ['status' => 'would_charge', 'amount' => $shortfall, 'bytes' => $want];
 
@@ -420,6 +434,8 @@ class PaygService
             'month_used' => PaygConfig::centsFor($unit, $thisMonth['bytes']),
             'month_used_bytes' => $thisMonth['bytes'],
             'monthly_floor' => $config->monthlyFloor,
+            // 本月是第一次开通的当月：月底不收保底
+            'floor_waived' => self::firstMonth((int) $user->id, (int) $now->copy()->startOfMonth()->timestamp, (int) $now->copy()->startOfMonth()->addMonth()->timestamp),
             'last_month' => [
                 'month' => $last['month'],
                 'used' => $last['used'],
@@ -484,7 +500,8 @@ class PaygService
         $used = PaygConfig::centsFor($unit, $usage['bytes']);
         $floor = PaygLog::where('user_id', $user->id)->where('type', PaygLog::TYPE_FLOOR)
             ->where('month', $month->format('Y-m'))->first();
-        $due = $config->monthlyFloor > 0 && $usage['bytes'] > 0 && $used < $config->monthlyFloor;
+        $waived = self::firstMonth((int) $user->id, $from, $to);
+        $due = !$waived && $config->monthlyFloor > 0 && $usage['bytes'] > 0 && $used < $config->monthlyFloor;
         return [
             'month' => $month->format('Y-m'),
             'used' => $used,
@@ -492,7 +509,8 @@ class PaygService
             ...($byRate ? ['by_rate' => $usage['by_rate']] : []),
             'floor_charged' => $floor ? (int) $floor->amount : 0,
             'floor_bytes' => $floor ? (int) $floor->bytes : 0,
-            // 本月恒为 false；过去的月份：结算过，或者本来就不用补（没用 / 已过保底）
+            'floor_waived' => $waived,
+            // 本月恒为 false；过去的月份：结算过，或者本来就不用补（没用 / 已过保底 / 第一次开通的当月）
             'settled' => $to <= time() && ($floor !== null || !$due),
         ];
     }

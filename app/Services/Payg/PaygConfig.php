@@ -26,7 +26,7 @@ final class PaygConfig
 
     public const DEFAULTS = [
         'payg_plan_ids' => [],
-        // 有使用的月份最低扣多少（元）；0 = 不设保底
+        // 有使用的月份最低扣多少（元），第一次开通的当月不收；0 = 不设保底
         'payg_monthly_floor' => 5,
         // 首次充值送多少 GB（每个用户一次）；0 = 不送
         'payg_first_bonus_gb' => 10,

@@ -40,6 +40,7 @@ class GetPaygWalletTool extends McpTool
             'used_this_month_yuan' => P::yuan($status['month_used']),
             'used_this_month_gb' => P::gb($status['month_used_bytes']),
             'monthly_floor_yuan' => P::yuan($status['monthly_floor']),
+            'floor_waived_this_month' => $status['floor_waived'],
             'last_month' => [
                 'month' => $status['last_month']['month'],
                 'used_yuan' => P::yuan($status['last_month']['used']),
